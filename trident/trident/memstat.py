@@ -1,0 +1,33 @@
+"""Real memory use, split three ways: RAM, swap on disk, and Excursion (compressed memory, zram). Read straight from the kernel."""
+import glob, os
+
+def read():
+    m = {}
+    with open("/proc/meminfo") as f:
+        for l in f:
+            k, v = l.split(":", 1); m[k] = int(v.split()[0]) * 1024
+    disk_total = disk_used = 0
+    with open("/proc/swaps") as f:
+        for l in list(f)[1:]:
+            p = l.split()
+            if not p[0].startswith("/dev/zram"): disk_total += int(p[2]) * 1024; disk_used += int(p[3]) * 1024
+    data = ram = size = 0
+    for d in glob.glob("/sys/block/zram*"):
+        try:
+            st = open(os.path.join(d, "mm_stat")).read().split(); data += int(st[0]); ram += int(st[2]); size += int(open(os.path.join(d, "disksize")).read())
+        except (OSError, IndexError, ValueError): pass
+    return dict(ram_total=m["MemTotal"], ram_used=m["MemTotal"] - m.get("MemAvailable", m["MemFree"]), swap_total=disk_total, swap_used=disk_used,
+                exc_size=size, exc_data=data, exc_ram=ram, exc_ratio=(data / ram) if ram > 1048576 else 0.0)
+
+def gb(n): return f"{n / 1073741824:.1f} GB" if n >= 1073741824 else f"{n / 1048576:.0f} MB"
+
+def summary(s=None):
+    """One line per kind, for tooltips and Task Manager."""
+    s = s or read(); out = [f"RAM: {gb(s['ram_used'])} of {gb(s['ram_total'])}"]
+    if s["exc_size"]: out.append(f"Excursion: {gb(s['exc_data'])} compressed into {gb(s['exc_ram'])} of RAM" + (f" ({s['exc_ratio']:.1f}x)" if s["exc_ratio"] else "") + f", room for {gb(s['exc_size'])}")
+    else: out.append("Excursion: off")
+    out.append(f"Swap on disk: {gb(s['swap_used'])} of {gb(s['swap_total'])}" if s["swap_total"] else "Swap on disk: none")
+    return out
+
+if __name__ == "__main__":
+    s = read(); assert s["ram_total"] > 0 and 0 <= s["ram_used"] <= s["ram_total"]; print("\n".join(summary(s)))

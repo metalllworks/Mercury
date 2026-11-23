@@ -1,0 +1,35 @@
+#!/bin/sh
+# Excursion: compressed memory. Pages that would be swapped out are compressed with zstd and kept in RAM instead,
+# so more than the installed memory fits before anything touches the disk. The real ratio depends on the data:
+# usually 2-4x, more for very repetitive data. (Software can't keep data in the CPU cache; the processor manages that itself.)
+#   excursion start | stop | restart | status
+set -e
+case "${1:-status}" in
+start)
+  grep -q '^/dev/zram' /proc/swaps && exit 0
+  modprobe zram 2>/dev/null || true
+  for d in /sys/block/zram*; do [ -e "$d/disksize" ] && [ "$(cat $d/disksize)" != 0 ] && ! grep -q "^/dev/${d##*/} " /proc/swaps && zramctl --reset "/dev/${d##*/}" 2>/dev/null; done
+  kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+  # Per edition: how much data it may hold (x RAM), how much real RAM the compressed copy may use (lim %), and the
+  # compressor. Home: lz4, fast with about 2x compression. Pro and Ultimate: zstd, about 3-4x, and a bigger share of RAM.
+  case "$(/usr/lib/mercury/tier 2>/dev/null)" in ultimate) x=3 lim=60 alg=zstd ;; pro) x=2 lim=50 alg=zstd ;; *) x=1 lim=25 alg=lz4 ;; esac
+  dev=$(zramctl --find --size "$((kb * x))KiB" --algorithm $alg 2>/dev/null || zramctl --find --size "$((kb * x))KiB")
+  echo "$((kb * lim / 100))K" > "/sys/block/${dev#/dev/}/mem_limit" 2>/dev/null || true
+  mkswap -q -L excursion "$dev"; swapon -p 100 "$dev"
+  # Tuned for swap that lives in memory: use it readily, one page at a time, no extra reclaim bursts.
+  sysctl -q vm.swappiness=180 vm.page-cluster=0 vm.watermark_boost_factor=0 vm.watermark_scale_factor=125 2>/dev/null || true ;;
+stop)
+  for d in $(awk '/^\/dev\/zram/{print $1}' /proc/swaps); do swapoff "$d"; for i in 1 2 3 4 5 6 7 8 9 10; do zramctl --reset "$d" 2>/dev/null && break; sleep 0.3; done; done
+  sysctl -q vm.swappiness=60 vm.page-cluster=3 2>/dev/null || true ;;
+restart) "$0" stop; exec "$0" start ;;
+status)
+  d=$(awk '/^\/dev\/zram/{print $1; exit}' /proc/swaps)
+  [ -n "$d" ] || { echo "Excursion is off."; exit 0; }
+  n=${d#/dev/}; set -- $(cat /sys/block/$n/mm_stat); alg=$(sed 's/.*\[\(.*\)\].*/\1/' /sys/block/$n/comp_algorithm)
+  ram=$(awk '/^MemTotal:/{print $2 * 1024}' /proc/meminfo); size=$(cat /sys/block/$n/disksize)
+  awk -v o="$1" -v c="$2" -v u="$3" -v r="$ram" -v s="$size" -v a="$alg" -v l="$(zramctl --noheadings --bytes --output MEM-LIMIT /dev/$n 2>/dev/null | tr -d ' ')" 'BEGIN {
+    m = 1048576; printf "Excursion is on (%s). Usable memory: %.0f MB of RAM + up to %.0f MB compressed, using at most %.0f MB of RAM.\n", a, r/m, s/m, l/m
+    if (o > 1048576) printf "Holding %.0f MB of data in %.0f MB of RAM: %.1fx compression.\n", o/m, u/m, o/(u>0?u:1)
+    else print "Nothing compressed yet: it starts when memory gets full." }' ;;
+*) echo "usage: excursion start|stop|restart|status" >&2; exit 2 ;;
+esac

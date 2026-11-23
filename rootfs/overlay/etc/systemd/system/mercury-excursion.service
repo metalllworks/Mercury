@@ -1,0 +1,15 @@
+[Unit]
+Description=Excursion: compressed memory (1x, 2x or 3x the installed RAM by edition)
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=swap.target
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/mercury/excursion start
+ExecStop=/usr/lib/mercury/excursion stop
+
+[Install]
+WantedBy=swap.target
