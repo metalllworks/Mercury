@@ -25,6 +25,7 @@ jobs:
           pacboy: >-
             python:p python-gobject:p python-cairo:p gtk3:p gtksourceview4:p mlt:p swig:p gcc:p pkgconf:p
             pyinstaller:p pyinstaller-hooks-contrib:p python-certifi:p adwaita-icon-theme:p
+            ffmpeg:p libsamplerate:p libvorbis:p libebur128:p fftw:p qt6-svg:p qt6-5compat:p
       - run: curl -fsSL "${{ inputs.src }}" | tar xz
       - run: python standalone/build.py "$(cygpath -m /ucrt64)" Windows ${{ inputs.apps }}
       - uses: actions/upload-artifact@v4
