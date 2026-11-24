@@ -1,0 +1,61 @@
+name: Standalone apps
+on:
+  workflow_dispatch:
+    inputs:
+      src:
+        description: Source bundle URL
+        required: true
+      apps:
+        description: Apps to build
+        default: finaledit metallitor
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: curl tar
+          pacboy: >-
+            python:p python-gobject:p python-cairo:p gtk3:p gtksourceview4:p mlt:p swig:p gcc:p
+            python-pyinstaller:p python-pyinstaller-hooks-contrib:p python-certifi:p adwaita-icon-theme:p
+      - run: curl -fsSL "${{ inputs.src }}" | tar xz
+      - run: python standalone/build.py /ucrt64 Windows ${{ inputs.apps }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows
+          path: |
+            out/*
+            build/*-smoke.txt
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: macOS-AppleSilicon
+          - os: macos-15-intel
+            arch: macOS-Intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: brew install pygobject3 gtk+3 gtksourceview4 vte3 mlt swig adwaita-icon-theme
+      - run: |
+          PYV=$(ls -d "$(brew --prefix pygobject3)"/lib/python3.* | head -1 | sed 's#.*/python##')
+          "$(brew --prefix)/bin/python$PYV" -m venv --system-site-packages venv
+          venv/bin/pip install pyinstaller certifi
+          curl -fsSL "${{ inputs.src }}" | tar xz
+      - run: venv/bin/python standalone/build.py "$(brew --prefix)" ${{ matrix.arch }} ${{ inputs.apps }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.arch }}
+          path: |
+            out/*
+            build/*-smoke.txt
