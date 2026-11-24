@@ -23,10 +23,10 @@ jobs:
           update: true
           install: curl tar
           pacboy: >-
-            python:p python-gobject:p python-cairo:p gtk3:p gtksourceview4:p mlt:p swig:p gcc:p
+            python:p python-gobject:p python-cairo:p gtk3:p gtksourceview4:p mlt:p swig:p gcc:p pkgconf:p
             pyinstaller:p pyinstaller-hooks-contrib:p python-certifi:p adwaita-icon-theme:p
       - run: curl -fsSL "${{ inputs.src }}" | tar xz
-      - run: python standalone/build.py /ucrt64 Windows ${{ inputs.apps }}
+      - run: python standalone/build.py "$(cygpath -m /ucrt64)" Windows ${{ inputs.apps }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -45,7 +45,7 @@ jobs:
             arch: macOS-Intel
     runs-on: ${{ matrix.os }}
     steps:
-      - run: brew install pygobject3 gtk+3 gtksourceview4 vte3 mlt swig adwaita-icon-theme
+      - run: brew install pygobject3 gtk+3 gtksourceview4 vte3 mlt swig adwaita-icon-theme pkgconf
       - run: |
           PYV=$(ls -d "$(brew --prefix pygobject3)"/lib/python3.* | head -1 | sed 's#.*/python##')
           "$(brew --prefix)/bin/python$PYV" -m venv --system-site-packages venv
