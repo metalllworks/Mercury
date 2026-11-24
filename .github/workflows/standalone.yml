@@ -24,7 +24,7 @@ jobs:
           install: curl tar
           pacboy: >-
             python:p python-gobject:p python-cairo:p gtk3:p gtksourceview4:p mlt:p swig:p gcc:p
-            python-pyinstaller:p python-pyinstaller-hooks-contrib:p python-certifi:p adwaita-icon-theme:p
+            pyinstaller:p pyinstaller-hooks-contrib:p python-certifi:p adwaita-icon-theme:p
       - run: curl -fsSL "${{ inputs.src }}" | tar xz
       - run: python standalone/build.py /ucrt64 Windows ${{ inputs.apps }}
       - uses: actions/upload-artifact@v4
@@ -39,7 +39,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             arch: macOS-AppleSilicon
           - os: macos-15-intel
             arch: macOS-Intel
