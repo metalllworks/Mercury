@@ -93,7 +93,7 @@ OS
 echo 'Mercury 1 Trident (Public Beta 1.1)  \n  \l' > "$R/etc/issue"; printf '\nWelcome to Mercury 1 Trident (Public Beta 1.1) on Hermes.\nType apps for the app menu, help for commands.\n\n' > "$R/etc/motd"; rm -f "$R/etc/update-motd.d/10-uname";
 # Leftovers Mercury doesn't use (xfwm4's own settings, XTerm, picom) stay installed as fallbacks but out of menus
 for d in xfce-wm-settings xfce-wmtweaks-settings xfce-workspaces-settings xterm uxterm debian-xterm debian-uxterm picom display-im7.q16 htop; do f="$R/usr/share/applications/$d.desktop"; [ -f "$f" ] && { grep -q '^NoDisplay=true' "$f" || printf 'NoDisplay=true\n' >> "$f"; }; done; echo mercury > "$R/etc/hostname"; printf '127.0.0.1 localhost\n127.0.1.1 mercury\n::1 localhost\n' > "$R/etc/hosts"
-echo live > "$R/etc/mercury/state"; touch "$R/etc/mercury/live"; echo "Mercury 1 Home" > "$R/etc/mercury/edition"; echo 1.3 > "$R/etc/mercury/version"
+echo live > "$R/etc/mercury/state"; touch "$R/etc/mercury/live"; echo "Mercury 1 Home" > "$R/etc/mercury/edition"; echo 1.4 > "$R/etc/mercury/version"
 sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' "$R/etc/locale.gen"; $C locale-gen >/dev/null; echo 'LANG=en_US.UTF-8' > "$R/etc/default/locale"
 # Hermes is the kernel. Installed from the packages built from this repo's source.
 if [ -n "$X86" ]; then $C dpkg --add-architecture i386 2>/dev/null || true
