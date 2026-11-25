@@ -54,11 +54,17 @@ elif op == "take-transfer":   # files copied in setup's "Bring your stuff over",
     ap = os.path.join(src, ".mercury-apps.json")   # apps found on the old system: only names from Mercury's own catalog go on
     if os.path.isfile(ap):
         from mercury.mpm import FRIENDLY
-        try: keys = [k for k in json.load(open(ap)) if isinstance(k, str) and k in FRIENDLY]
+        try: keys = [k for k in json.load(open(ap)) if isinstance(k, str) and (k in FRIENDLY or re.fullmatch(r"[A-Za-z][\w-]*(\.[A-Za-z0-9_-]+){2,}", k))]   # or any Flathub ID
         except (OSError, ValueError): keys = []
         os.unlink(ap); os.makedirs("/var/lib/mercury", exist_ok=True)
         with open("/var/lib/mercury/transfer-apps.json", "w") as f: json.dump({"user": name, "apps": keys}, f)
     for n in os.listdir(src): move(os.path.join(src, n), os.path.join(u.pw_dir, n))
+    apps = os.path.join(u.pw_dir, ".local/share/applications")   # apps carried over as folders point at the new home
+    for n in os.listdir(apps) if os.path.isdir(apps) else []:
+        f = os.path.join(apps, n)
+        if n.startswith("mercury-carried-") and os.path.isfile(f) and not os.path.islink(f):
+            txt = open(f).read()
+            if "@HOME@" in txt: open(f, "w").write(txt.replace("@HOME@", u.pw_dir))
     print("ok")
 elif op == "redeem":   # setup's Activation: the key on stdin, bound to this PC before anything is installed
     if state() != "firstboot" and not os.path.exists("/etc/mercury/live"): die("Setup has already finished.")

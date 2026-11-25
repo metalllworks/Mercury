@@ -139,7 +139,7 @@ class App:
         except (ValueError, psutil.Error) as x: error(self.w, "That didn't work", str(x))
     # performance
     def perf_page(self):
-        g = Gtk.Grid(column_spacing=10, row_spacing=10, margin=12, column_homogeneous=True); self.g_cpu = Graph(label="CPU %"); self.g_ram = Graph(label="RAM %"); self.g_swap = Graph(label="Excursion % (compressed memory used)"); self.g_gpu = Graph(label="GPU %"); self.g_disk = Graph(label="Disk MB/s", maxv=None); self.g_net = Graph(label="Network MB/s", maxv=None)
+        g = Gtk.Grid(column_spacing=10, row_spacing=10, margin=12, column_homogeneous=True); self.g_cpu = Graph(label="CPU %"); self.g_ram = Graph(label="RAM %"); self.g_swap = Graph(label="Excursion % used"); self.g_gpu = Graph(label="GPU %"); self.g_disk = Graph(label="Disk MB/s", maxv=None); self.g_net = Graph(label="Network MB/s", maxv=None)
         for i, x in enumerate((self.g_cpu, self.g_ram, self.g_swap, self.g_gpu, self.g_disk, self.g_net)): g.attach(x, i % 3, i // 3, 1, 1); x.set_hexpand(True)
         self.perf_lbl = Gtk.Label(xalign=0); g.attach(self.perf_lbl, 0, 2, 3, 1); cores = Gtk.FlowBox(); cores.set_max_children_per_line(6); self.g_core = []
         for i in range(psutil.cpu_count()):
@@ -148,7 +148,7 @@ class App:
     def refresh_perf(self):
         per = psutil.cpu_percent(percpu=True); avg = sum(per) / max(len(per), 1); self.g_cpu.push(avg)
         for c, v in zip(self.g_core, per): c.push(v)
-        ms = MS.read(); self.g_ram.push(100 * ms["ram_used"] / ms["ram_total"]); self.g_swap.push(100 * ms["exc_data"] / ms["exc_size"] if ms["exc_size"] else 0); gp = gpu_usage(); self.g_gpu.label = "GPU %" if gp is not None else "GPU: this driver doesn't report usage"; self.g_gpu.push(gp or 0); now = time.time(); dt = max(now - self.last_t, .1); n, d = psutil.net_io_counters(), psutil.disk_io_counters()
+        ms = MS.read(); self.g_ram.push(100 * ms["ram_used"] / ms["ram_total"]); self.g_swap.push(100 * ms["exc_used"] / ms["exc_size"] if ms["exc_size"] else 0); gp = gpu_usage(); self.g_gpu.label = "GPU %" if gp is not None else "GPU: this driver doesn't report usage"; self.g_gpu.push(gp or 0); now = time.time(); dt = max(now - self.last_t, .1); n, d = psutil.net_io_counters(), psutil.disk_io_counters()
         nr = ((n.bytes_recv - self.last_net.bytes_recv) + (n.bytes_sent - self.last_net.bytes_sent)) / dt / 1048576; dr = (((d.read_bytes - self.last_disk.read_bytes) + (d.write_bytes - self.last_disk.write_bytes)) / dt / 1048576) if d and self.last_disk else 0; self.g_net.push(nr); self.g_disk.push(dr); self.last_net, self.last_disk, self.last_t = n, d, now
         self.perf_lbl.set_text(f"CPU {avg:.0f}%   " + "   ".join(MS.summary(ms)) + f"\nDisk {dr:.1f} MB/s   Network {nr:.2f} MB/s   Processes {len(psutil.pids())}")
     # startup

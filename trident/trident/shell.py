@@ -880,7 +880,7 @@ class Shell:
         try: m = MS.read()
         except (OSError, KeyError, ValueError): return True
         top = f"{m['ram_used'] / 1073741824:.1f}/{m['ram_total'] / 1073741824:.1f}GB used"
-        bot = (f"Excursion {MS.gb(m['exc_data'])}" + (f" · {m['exc_ratio']:.1f}x" if m["exc_ratio"] else "")) if m["exc_size"] else f"Swap {MS.gb(m['swap_used'])}"
+        bot = (f"Excursion {MS.gb(m['exc_used'])}" + (f" · {m['exc_ratio']:.1f}x" if m["exc_ratio"] else "")) if m["exc_size"] else f"Swap {MS.gb(m['swap_used'])}"
         if (top, bot) != getattr(self, "_mem", None):
             self.m_lbl.set_markup(mk(top, 14, self.S, bold=True)); self.x_lbl.set_markup(mk(bot, 14, self.S, color="#c9ccd3")); self._mem = (top, bot); self.bar.right.shrink()
             self.mem_btn.set_tooltip_text("\n".join(MS.summary(m)) + "\n\nClick to open Task Manager.")
@@ -1085,6 +1085,8 @@ class Shell:
                     x.connect("clicked", lambda _b, n=n: (self.notes.remove(n) if n in self.notes else None, fill(), self.bell.set_visible(bool(self.notes)), self._resize_popup())); top.pack_end(x, False, False, 0); top.pack_end(text(n["t"], 11, S=S, color="#a9adb7"), False, False, 0)
                     card.pack_start(text(n["sum"], 14, bold=True, S=S, width=360), False, False, 0)
                     if n["body"]: card.pack_start(text(n["body"], 13, S=S, width=360, color="#c9ccd3"), False, False, 0)
+                    acts = self.note_buttons(n, lambda: (fill(), self._resize_popup()), 360)
+                    if acts: card.pack_start(acts, False, False, int(4 * S))
                     if k == 2 and len(ns) > 3: card.pack_start(text(f"{len(ns) - 3} more from {app}", 12, S=S, color="#a9adb7"), False, False, 0)
                     lst.pack_start(framed("cc-tile", card, 10 * S), False, False, 0)
             lst.show_all()
@@ -1098,18 +1100,34 @@ class Shell:
     def on_bus(self, conn, name): self.conn = conn; conn.register_object("/org/freedesktop/Notifications", self.ni, self.on_call, None, None)
     def on_call(self, conn, sender, path, iface, method, params, inv):
         p = params.unpack()
-        if method == "GetCapabilities": inv.return_value(GLib.Variant("(as)", (["body"],)))
+        if method == "GetCapabilities": inv.return_value(GLib.Variant("(as)", (["body", "actions"],)))
         elif method == "GetServerInformation": inv.return_value(GLib.Variant("(ssss)", ("Trident", "Metalworks", "1.0", "1.2")))
         elif method == "Notify":
-            self.nid += 1; nid = p[1] or self.nid; self.notify(p[0], p[3], p[4], p[7], icon=p[2]); inv.return_value(GLib.Variant("(u)", (nid,)))
+            self.nid += 1; nid = p[1] or self.nid; self.notify(p[0], p[3], p[4], p[7], icon=p[2], nid=nid, actions=list(zip(p[5][0::2], p[5][1::2]))); inv.return_value(GLib.Variant("(u)", (nid,)))
         elif method == "CloseNotification": inv.return_value(None)
-    def notify(self, app, summary, body, timeout, icon=""):
-        self.notes.append(dict(app=app, sum=summary, body=body, icon=icon, t=datetime.datetime.now().strftime("%-I:%M %p"))); S = self.S; self.bell.show()
+    def note_signal(self, name, nid, arg):
+        """ActionInvoked (nid, key) / NotificationClosed (nid, reason), so the app that sent it hears back."""
+        conn = getattr(self, "conn", None)
+        if conn and nid: conn.emit_signal(None, "/org/freedesktop/Notifications", "org.freedesktop.Notifications", name, GLib.Variant("(us)" if name == "ActionInvoked" else "(uu)", (nid, arg)))
+    def note_buttons(self, n, after, width):
+        row = Gtk.Box(spacing=int(8 * self.S))
+        for key, label in n.get("actions", []):
+            if key == "default": continue
+            b = Gtk.Button(label=label); b.get_style_context().add_class("aq-btn"); row.pack_start(b, True, True, 0)
+            def hit(_b, key=key):
+                if n in self.notes: self.notes.remove(n)
+                self.bell.set_visible(bool(self.notes)); self.note_signal("ActionInvoked", n["nid"], key); self.note_signal("NotificationClosed", n["nid"], 2); after()
+            b.connect("clicked", hit)
+        return row if row.get_children() else None
+    def notify(self, app, summary, body, timeout, icon="", nid=0, actions=()):
+        self.notes.append(dict(app=app, sum=summary, body=body, icon=icon, nid=nid, actions=list(actions), t=datetime.datetime.now().strftime("%-I:%M %p"))); S = self.S; self.bell.show(); note = self.notes[-1]
         if self.dnd: return
         w = Gtk.Window(); w.set_type_hint(Gdk.WindowTypeHint.DOCK); w.stick(); w.set_decorated(False); w.set_keep_above(True); w.set_accept_focus(False); w.set_skip_taskbar_hint(True); b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=int(14 * S))
         top = Gtk.Box(spacing=int(8 * S)); top.pack_start(Gtk.Image.new_from_pixbuf(AQ.tinted_icon(self.note_icon(self.notes[-1]), int(18 * S))), False, False, 0); top.pack_start(text((app or "Mercury").upper(), 11, bold=True, S=S, color="#c9ccd3"), False, False, 0); top.pack_end(text("now", 11, S=S, color="#a9adb7"), False, False, 0); b.pack_start(top, False, False, 0)   # macOS-style: who sent it, then what
         b.pack_start(text(summary, 15, bold=True, S=S, width=540), False, False, 0)
         if body: b.pack_start(text(body, 13, S=S, width=540, color="#c9ccd3"), False, False, 0)
+        acts = self.note_buttons(note, lambda: w.destroy(), 540)
+        if acts: b.pack_start(acts, False, False, int(4 * S))
         AQ.glass_window(w, radius=int(22 * S)); live = self.__dict__.setdefault("toasts", [])
         y0, x = ORIGIN[1] + int((BAR_H + 2 * GAP + 4) * S), ORIGIN[0] + self.W - int(660 * S)   # left of the dock
         at = (x, y0 + sum(t.get_allocated_height() + int(10 * S) for t in live if t.get_visible())); live.append(w)   # stack under the ones still showing
@@ -1118,7 +1136,7 @@ class Shell:
             y = y0
             for t in live: t.move(x, y); y += t.get_allocated_height() + int(10 * S)   # the rest slide up into the gap
         w.connect("destroy", reflow); o = Gtk.Box(); o.add(b); w.add(o); w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK); w.connect("button-press-event", lambda *_: (w.destroy(), True)[1]); w.set_tooltip_text("Click to dismiss"); w.move(*at); w.show_all();   # the window's first box is the glass pill, so the padded box goes inside it
-        w.move(*at); AQ.fade_in(w, dy=-int(16 * S), at=at); GLib.timeout_add(timeout if timeout and timeout > 0 else 6000, lambda: (w in live and AQ.fade_out(w, w.destroy, dy=-int(12 * S)), False)[1])   # clicked away already: nothing to fade
+        w.move(*at); AQ.fade_in(w, dy=-int(16 * S), at=at); acts and timeout == 0 or GLib.timeout_add(timeout if timeout and timeout > 0 else 6000, lambda: (w in live and AQ.fade_out(w, w.destroy, dy=-int(12 * S)), False)[1])   # clicked away already: nothing to fade
     def menu_focus_lost(self):
         GLib.timeout_add(120, lambda: (self.menu.hide() if not self.menu.has_toplevel_focus() else None, False)[1]); return False
     def confirm_power(self, what):

@@ -292,9 +292,10 @@ class Setup(Gtk.Window):
         """Activation: the key picks the edition. No key means Home, which is free; the tabs show what each tier really unlocks."""
         self.page(); S = self.S; tier, fam = self.edition[1], self.edition[2]; names = dict((t, n) for _t, f, items in FAMILIES if f == fam for n, t in items)
         extra = {"Pro": "developer tools", "CS": "security tools", "Edu": "learning apps"}.get(fam)
-        tabs = (("home", "Free. No key.", ["The whole Mercury desktop, Quicksilver and the Store", "Mercury Assistant with the Lite model", "Excursion memory ×2", "3 desks"]),
-                ("pro", "Needs a Pro key.", ["Mercury Assistant with the Normal model: smarter answers", "Excursion memory ×5", "Run Windows apps", "Screen recording", "6 desks", "Virtual machines, containers and SSH set up for you"]),
-                ("ultimate", "Needs an Ultimate key.", ["Mercury Assistant with Max: the largest model this PC can hold", "Excursion memory ×10", "9 desks", "Everything in Pro", "OBS Studio, GIMP, LibreOffice and game tools set up for you"]))
+        P = LIC.PERKS; xm = lambda t: f"Excursion memory: \u00d7{P[t]['excursion']} your RAM"
+        tabs = (("home", "Free. No key.", ["The whole Mercury desktop, Quicksilver and the Store", "Windows apps in their own windows", f"Mercury Assistant with the {P['home']['model']} model", xm("home"), f"{P['home']['desks']} desks"]),
+                ("pro", "Needs a Pro key.", [f"Mercury Assistant with the {P['pro']['model']} model: smarter answers", xm("pro"), "Sandbox: run an app in a throwaway space", "Screen recording", f"{P['pro']['desks']} desks", "Virtual machines, containers and SSH set up for you"]),
+                ("ultimate", "Needs an Ultimate key.", ["Mercury Assistant with Max: the largest model this PC can hold", xm("ultimate"), f"{P['ultimate']['desks']} desks", "Instant replay and an offline Sandbox", "Everything in Pro", "OBS Studio, GIMP, LibreOffice and game tools set up for you"]))
         for n, (t, cost, perks) in enumerate(tabs):
             inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=int(8 * S)); card = framed("card", inner, 26 * S); card.get_style_context().add_class("card-on") if t == tier else None; card.set_size_request(int(480 * S), int(520 * S))
             head = Gtk.Box(spacing=int(16 * S)); head.pack_start(Picture(f"logo-{t}.png", int(72 * S), True), False, False, 0); hv = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); hv.set_valign(Gtk.Align.CENTER)
@@ -375,7 +376,7 @@ class Setup(Gtk.Window):
                     from trident.transfer import app_title
                     more = len(prof["apps"]) - 3; names = ", ".join(app_title(a) for a in prof["apps"][:3]) + (f" and {more} more" if more > 0 else "")
                     lbl = f"Apps  ·  {names}" if k == "Apps" else f"{'SSH keys' if k == 'SSH' else k}  ·  {files} file{'s' if files != 1 else ''} · {_gb(size)}"
-                    cb = Gtk.CheckButton(); cb.add(self.T(lbl, 22)); cb.set_tooltip_text("Installed again from their official sources when Mercury first starts." if k == "Apps" else None); cb.set_active(k in t["cats"]); cb.set_sensitive(not t["busy"])
+                    cb = Gtk.CheckButton(); cb.add(self.T(lbl, 22)); cb.set_tooltip_text("Installed again from their official sources when Mercury first starts. Apps without one are copied over as they are." if k == "Apps" else None); cb.set_active(k in t["cats"]); cb.set_sensitive(not t["busy"])
                     cb.connect("toggled", lambda w, k=k: t["cats"].add(k) if w.get_active() else t["cats"].discard(k)); cb.set_size_request(int(540 * S), -1)
                     if k == "Apps": apps_cb = cb
                     else: box.attach(cb, ncb % 3, ncb // 3, 1, 1); ncb += 1

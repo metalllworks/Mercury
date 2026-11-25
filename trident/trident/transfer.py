@@ -61,9 +61,9 @@ APP_ALIASES = {"mozilla firefox": "firefox", "firefox": "firefox", "google chrom
 FLATPAK_IDS = {"org.mozilla.firefox": "firefox", "com.google.Chrome": "google chrome", "com.brave.Browser": "brave", "com.discordapp.Discord": "discord", "com.spotify.Client": "spotify",
                "com.valvesoftware.Steam": "steam", "org.videolan.VLC": "vlc", "org.gimp.GIMP": "gimp", "org.libreoffice.LibreOffice": "libreoffice", "com.obsproject.Studio": "obs",
                "com.heroicgameslauncher.hgl": "heroic", "net.lutris.Lutris": "lutris", "org.prismlauncher.PrismLauncher": "minecraft", "org.vinegarhq.Sober": "roblox"}
-APP_TITLES = {"vscode": "VS Code", "obs": "OBS Studio", "gimp": "GIMP", "vlc": "VLC", "epic games": "Epic Games (Heroic)", "gog": "GOG (Heroic)", "roblox": "Roblox (Sober)",
+APP_TITLES = {"vscode": "VS Code", "obs": "OBS Studio", "gimp": "GIMP", "vlc": "VLC", "epic games": "Epic Games (Heroic)", "gog": "GOG (Heroic)", "roblox": "Roblox",
               "minecraft": "Minecraft (Prism Launcher)", "libreoffice": "LibreOffice", "ppsspp": "PPSSPP", "pcsx2": "PCSX2", "retroarch": "RetroArch", "handbrake": "HandBrake"}
-def app_title(k): return APP_TITLES.get(k) or k.title()
+def app_title(k): return APP_TITLES.get(k) or (re.sub(r"(?<=[a-z])(?=[A-Z])", " ", k.rsplit(".", 1)[-1]) if k.count(".") >= 2 else k.title())
 def _app_names(root, home, family):
     """What's installed for this person, as display names (Windows, macOS) or Flatpak IDs (Linux)."""
     names = set()
@@ -78,13 +78,68 @@ def _app_names(root, home, family):
     elif family == "mac":
         for d in (os.path.join(root, "Applications"), os.path.join(home, "Applications")): names.update(x[:-4] for x in _ls(d) if x.endswith(".app"))
     else:
-        for d in (os.path.join(root, "var/lib/flatpak/app"), os.path.join(home, ".local/share/flatpak/app")): names.update(_ls(d))
-        for d in (os.path.join(root, "usr/share/applications"), os.path.join(home, ".local/share/applications")): names.update(x[:-8] for x in _ls(d) if x.endswith(".desktop"))
+        sr = _sysroot(root)
+        for d in (os.path.join(sr, "var/lib/flatpak/app"), os.path.join(home, ".local/share/flatpak/app")): names.update("flatpak:" + x for x in _ls(d))
+        for d in (os.path.join(sr, "usr/share/applications"), os.path.join(home, ".local/share/applications")): names.update(x[:-8] for x in _ls(d) if x.endswith(".desktop"))
     return names
+def _sysroot(root):
+    """A btrfs drive mounted whole shows its subvolumes; the system lives in @."""
+    return os.path.join(root, "@") if os.path.isdir(os.path.join(root, "@", "usr")) else root
+def _follow(sr, p):
+    """Resolves a path the way the old system would, without leaving its drive."""
+    for _ in range(20):
+        real = os.path.join(sr, p.lstrip("/"))
+        if not os.path.islink(real): return p
+        t = os.readlink(real); p = os.path.normpath(t if t.startswith("/") else os.path.join(os.path.dirname(p), t))
+    return p
+def _desktop_fields(path):
+    out = {}
+    try:
+        for ln in open(path, errors="replace"):
+            if ln.startswith("[") and out: break
+            k, _, v = ln.strip().partition("=")
+            if k in ("Name", "Exec", "Icon", "NoDisplay") and k not in out: out[k] = v
+    except OSError: pass
+    return out
+def carried_apps(root, home, catalog_keys):
+    """Self-contained Linux apps (in /opt/<app> or /usr/lib/<app>) with no catalog source: copied over as they are."""
+    sr = _sysroot(root); out = {}
+    for d in (os.path.join(sr, "usr/share/applications"), os.path.join(home, ".local/share/applications")):
+        for f in _ls(d):
+            if not f.endswith(".desktop"): continue
+            e = _desktop_fields(os.path.join(d, f)); name = e.get("Name", "").strip()
+            if not name or e.get("NoDisplay") == "true" or not e.get("Exec"): continue
+            if match_apps([name])[0] or match_apps([f[:-8]])[0]: continue   # Mercury installs those from their real source
+            exe = e["Exec"].split()[0].strip('"')
+            if not exe.startswith("/"): exe = next((b for b in ("/usr/bin/" + exe, "/usr/local/bin/" + exe) if os.path.lexists(os.path.join(sr, b.lstrip("/")))), "")
+            if not exe: continue
+            exe = _follow(sr, exe); parts = exe.strip("/").split("/")
+            top = "/opt/" + parts[1] if parts[0] == "opt" and len(parts) > 2 else "/usr/lib/" + parts[2] if parts[:2] == ["usr", "lib"] and len(parts) > 3 else None
+            if not top or (top.startswith("/usr/lib/") and "/" in os.path.relpath(exe, top)): continue   # /usr/lib/qt6/bin/... is a library, not an app
+            src = os.path.join(sr, top.lstrip("/"))
+            if not os.path.isdir(src) or os.path.islink(src) or top in out: continue
+            icon = e.get("Icon", "")
+            ip = next((os.path.join(sr, "usr/share", sub, icon + ext) for sub in ("icons/hicolor/256x256/apps/", "icons/hicolor/512x512/apps/", "icons/hicolor/128x128/apps/", "pixmaps/") for ext in (".png", ".svg") if icon and "/" not in icon and os.path.isfile(os.path.join(sr, "usr/share", sub, icon + ext))), None)
+            out[top] = {"name": name, "src": src, "exe": os.path.relpath(exe, top), "icon": ip, "args": " ".join(e["Exec"].split()[1:])}
+    return list(out.values())
+DE_CONFIG = re.compile(r"(?i)^(plasma|kde|kwin|kscreen|kactivit|ksmserver|kglobal|kded|kcm|kwallet|powerdevil|baloo|akonadi|gtk-|dconf|systemd|autostart|pulse|pipewire|wireplumber|environment\.d|menus|xsettingsd|fontconfig|mimeapps|user-dirs|trolltech|session|xdg-desktop-portal|kdeglobals|kxkb|touchpad|bluedevil|flatpak|trash|recently-used|applications|icons|mime|keyrings|gvfs|tracker|kio|kservice|dolphin|konsole|krunner|plasmashell|discover|cachyos|nvidia|mercury)")
+def app_data(home, family):
+    """Each app's own settings and sign-ins (not the desktop's): [(path under home)]."""
+    if family == "win": rels = ["AppData/Roaming/" + x for x in _ls(os.path.join(home, "AppData/Roaming")) if x not in ("Microsoft",)]
+    elif family == "mac": rels = ["Library/Application Support/" + x for x in _ls(os.path.join(home, "Library/Application Support")) if not x.startswith("com.apple")]
+    else:
+        rels = [".config/" + x for x in _ls(os.path.join(home, ".config")) if not DE_CONFIG.match(x) and os.path.isdir(os.path.join(home, ".config", x))]
+        rels += [".var/app/" + x for x in _ls(os.path.join(home, ".var/app"))]
+        rels += [".local/share/" + x for x in _ls(os.path.join(home, ".local/share")) if not DE_CONFIG.match(x) and x not in ("Steam", "Trash") and os.path.isdir(os.path.join(home, ".local/share", x))]
+        rels += [x for x in (".mozilla", ".thunderbird", ".minecraft", ".wine") if os.path.isdir(os.path.join(home, x))]
+    rels += [x for x in (".claude", ".claude.json", ".gitconfig") if os.path.lexists(os.path.join(home, x)) and not os.path.islink(os.path.join(home, x))]
+    return [r for r in rels if not os.path.islink(os.path.join(home, r))]
 def match_apps(names):
     """(Mercury catalog keys to install, the other programs found that have no match), each sorted."""
     keys, other = set(), set()
     for n in names:
+        if n.startswith("flatpak:"):   # any Flathub app comes back by its own ID
+            n = n[8:]; keys.add(FLATPAK_IDS.get(n, n)); continue
         k = FLATPAK_IDS.get(n)
         if not k:
             low = re.sub(r"[^a-z0-9 ]+", " ", n.lower()).strip()
@@ -101,7 +156,10 @@ def profiles(root, label=""):
         src = {c[0]: p for c in CATS if (p := _resolve(home, family, c[4][family]))}
         bm = [p for rel in BOOKMARKS[family] if os.path.isfile(p := os.path.join(home, rel))]
         apps, other = match_apps(_app_names(root, home, family))
-        if src or bm or apps: found.append({"os": osname, "family": family, "user": user, "home": home, "colour": OS_COLOURS.get(osname, "#ffd60a"), "src": src, "bookmarks": bm, "apps": apps, "other_apps": other, "label": label})
+        carry = carried_apps(root, home, apps) if family == "linux" else []
+        other = [o for o in other if o not in {c["name"] for c in carry}]
+        data = app_data(home, family)
+        if src or bm or apps or carry: found.append({"os": osname, "family": family, "user": user, "home": home, "colour": OS_COLOURS.get(osname, "#ffd60a"), "src": src, "bookmarks": bm, "apps": apps, "carry": carry, "appdata": data, "other_apps": other, "label": label})
     users = os.path.join(root, "Users")
     if os.path.isdir(os.path.join(root, "Windows", "System32")) or (os.path.isdir(users) and any(os.path.exists(os.path.join(users, u, "NTUSER.DAT")) for u in _ls(users))):
         for u in _ls(users): add("Windows", "win", os.path.join(users, u))
@@ -125,7 +183,7 @@ def plan(src_dir):
     """Regular files under src_dir (symlinks, sockets and Windows junctions skipped): [(path, size)]."""
     out = []
     for d, dirs, files in os.walk(src_dir, onerror=lambda e: None):
-        dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x)) and x not in ("$RECYCLE.BIN", "System Volume Information", ".Trash-1000", ".cache")]
+        dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x)) and x not in ("$RECYCLE.BIN", "System Volume Information", ".Trash-1000", ".cache", "Cache", "Code Cache", "GPUCache", "ShaderCache", "GrShaderCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "CachedData", "Crashpad", "logs")]
         for f in files:
             p = os.path.join(d, f)
             try:
@@ -133,7 +191,7 @@ def plan(src_dir):
                 if os.path.isfile(p) and not os.path.islink(p): out.append((p, st.st_size))
             except OSError: pass
     return out
-def copy_tree(src_dir, dst_dir, progress=None, cancel=lambda: False, private=False):
+def copy_tree(src_dir, dst_dir, progress=None, cancel=lambda: False, private=False, keep_exec=False, merge=False):
     """Copies file contents and dates (not owners or odd permission bits from NTFS). Never overwrites: a name that's taken gets " (2)".
     Returns (copied, skipped_errors)."""
     files = plan(src_dir); done = errors = 0; total = sum(s for _, s in files) or 1; moved = 0
@@ -143,9 +201,12 @@ def copy_tree(src_dir, dst_dir, progress=None, cancel=lambda: False, private=Fal
         try:
             os.makedirs(os.path.dirname(dst), mode=0o700 if private else 0o755, exist_ok=True)
             base, ext = os.path.splitext(dst); n = 2
-            while os.path.lexists(dst): dst = f"{base} ({n}){ext}"; n += 1
+            while os.path.lexists(dst) and not merge: dst = f"{base} ({n}){ext}"; n += 1
+            if os.path.lexists(dst) and merge: os.unlink(dst)
             shutil.copyfile(p, dst, follow_symlinks=False)
-            st = os.stat(p); os.utime(dst, (st.st_atime, st.st_mtime)); os.chmod(dst, 0o600 if private else 0o644); done += 1
+            st = os.stat(p); os.utime(dst, (st.st_atime, st.st_mtime))
+            x = keep_exec and st.st_mode & 0o111
+            os.chmod(dst, (0o700 if x else 0o600) if private else (0o755 if x else 0o644)); done += 1
         except OSError: errors += 1
         moved += size
         if progress: progress(moved / total, rel)
@@ -206,8 +267,9 @@ def scan():
     for i, f in enumerate(found):
         cats = {k: (lambda fs: [len(fs), sum(s for _, s in fs)])(plan(v)) for k, v in f["src"].items()}
         if f["bookmarks"]: cats["Bookmarks"] = [len(f["bookmarks"]), sum(os.path.getsize(b) for b in f["bookmarks"])]
-        if f.get("apps"): cats["Apps"] = [len(f["apps"]), 0]
-        out.append({"i": i, "os": f["os"], "user": f["user"], "where": f["label"], "colour": f["colour"], "cats": {k: v for k, v in cats.items() if v[0]}, "apps": f.get("apps", []), "other_apps": f.get("other_apps", [])})
+        if f.get("apps") or f.get("carry"): cats["Apps"] = [len(f["apps"]) + len(f.get("carry", [])), sum(s for c in f.get("carry", []) for _, s in plan(c["src"]))]
+        if f.get("appdata"): cats["App data"] = (lambda fs: [len(fs), sum(s for _, s in fs)])([x for r in f["appdata"] for x in (plan(os.path.join(f["home"], r)) if os.path.isdir(os.path.join(f["home"], r)) else [(os.path.join(f["home"], r), os.path.getsize(os.path.join(f["home"], r)))])])
+        out.append({"i": i, "os": f["os"], "user": f["user"], "where": f["label"], "colour": f["colour"], "cats": {k: v for k, v in cats.items() if v[0]}, "apps": f.get("apps", []) + [c["name"] for c in f.get("carry", [])], "other_apps": f.get("other_apps", [])})
     json.dump(found, open(os.path.join(RUN, "scan.json"), "w"))
     return out
 def copy(req, progress=lambda pct, msg: None):
@@ -215,10 +277,10 @@ def copy(req, progress=lambda pct, msg: None):
     found = json.load(open(os.path.join(RUN, "scan.json")))
     i = req.get("i"); cats = req.get("cats") or []
     if not isinstance(i, int) or not 0 <= i < len(found): raise ValueError("Pick someone from the list.")
-    prof = found[i]; known = set(prof["src"]) | ({"Bookmarks"} if prof["bookmarks"] else set()) | ({"Apps"} if prof.get("apps") else set())
+    prof = found[i]; known = set(prof["src"]) | ({"Bookmarks"} if prof["bookmarks"] else set()) | ({"Apps"} if prof.get("apps") or prof.get("carry") else set()) | ({"App data"} if prof.get("appdata") else set())
     cats = [c for c in cats if c in known]
     if not cats: raise ValueError("Pick at least one kind of file.")
-    need = sum(s for c in cats if c in prof["src"] for _, s in plan(prof["src"][c]))
+    need = sum(s for c in cats if c in prof["src"] for _, s in plan(prof["src"][c])) + (sum(s for c in prof.get("carry", []) for _, s in plan(c["src"])) if "Apps" in cats else 0) + (sum(s for r in prof.get("appdata", []) if os.path.isdir(os.path.join(prof["home"], r)) for _, s in plan(os.path.join(prof["home"], r))) if "App data" in cats else 0)
     os.makedirs(STAGE, mode=0o700, exist_ok=True)
     free = shutil.disk_usage(STAGE).free - 1024 ** 3
     if need > free: raise ValueError(f"That's {human(need)}, and setup has room for {human(max(free, 0))} until Mercury is installed. Pick less, or bring the rest over later with Bring your stuff over.")
@@ -229,7 +291,29 @@ def copy(req, progress=lambda pct, msg: None):
             try: have = json.load(open(ap))
             except (OSError, ValueError): have = []
             with open(ap, "w") as f: json.dump(sorted(set(have) | set(prof["apps"])), f)
-            total_c += len(prof["apps"]); continue
+            total_c += len(prof["apps"])
+            for c in prof.get("carry", []):   # the app's own folder, as it was, launched from the new home
+                slug = re.sub(r"[^\w.-]+", "-", os.path.basename(c["src"])).lower(); dst = os.path.join(STAGE, ".local/share/mercury-carried", slug)
+                cc, ee = copy_tree(c["src"], dst, lambda f, rel, n=n: progress(int((n + f) / len(cats) * 100), f"{c['name']}: {rel}"), keep_exec=True); total_c += cc; total_e += ee
+                icon = "application-x-executable"
+                if c.get("icon"):
+                    ext = os.path.splitext(c["icon"])[1]
+                    try: shutil.copyfile(c["icon"], os.path.join(dst, ".icon" + ext)); icon = f"@HOME@/.local/share/mercury-carried/{slug}/.icon{ext}"
+                    except OSError: pass
+                os.makedirs(os.path.join(STAGE, ".local/share/applications"), exist_ok=True)
+                args = re.sub(r"%[fFuU]", "", c.get("args", "")).strip()
+                with open(os.path.join(STAGE, ".local/share/applications", f"mercury-carried-{slug}.desktop"), "w") as f:
+                    f.write(f"[Desktop Entry]\nType=Application\nName={c['name']}\nExec=\"@HOME@/.local/share/mercury-carried/{slug}/{c['exe']}\" {args} %U\nIcon={icon}\nX-Mercury-Carried={slug}\nTerminal=false\nCategories=Mercury;\n")
+            continue
+        if c == "App data":
+            for r in prof["appdata"]:
+                s = os.path.join(prof["home"], r); d = os.path.join(STAGE, r)
+                if os.path.isdir(s): cc, ee = copy_tree(s, d, lambda f, rel, n=n: progress(int((n + f) / len(cats) * 100), f"App data: {rel}"), private=True, merge=True)
+                else:
+                    try: os.makedirs(os.path.dirname(d), mode=0o700, exist_ok=True); shutil.copyfile(s, d); os.chmod(d, 0o600); cc, ee = 1, 0
+                    except OSError: cc, ee = 0, 1
+                total_c += cc; total_e += ee
+            continue
         dst = _dest(c, prof)
         if c == "Bookmarks":
             os.makedirs(dst, exist_ok=True)

@@ -115,6 +115,46 @@ def quick(q):
         d["tiling"] = on; os.makedirs(os.path.dirname(p), exist_ok=True); json.dump(d, open(p + ".tmp", "w")); os.replace(p + ".tmp", p)
         return f"Tiling is {'on: new windows will share the screen' if on else 'off'}."
     return None
+HELP_FILES = ("/usr/share/mercury/help.json", os.path.join(os.path.dirname(__file__), "../../../rootfs/overlay/usr/share/mercury/help.json"))
+SUPPORT = "main.doubleplay@gmail.com"
+STOP = set("a an the i me my to of in on for and or is it do does how can what why where when which with you your this that be are was get use using mercury isnt dont doesnt cant wont not no working work works broken help please".split())
+def _words(t): return {w[:-1] if w.endswith("s") and len(w) > 3 else w for w in re.findall(r"[a-z0-9+#]+", t.lower().replace("'", "").replace("wi-fi", "wifi")) if w not in STOP}
+def load_help():
+    for f in HELP_FILES:
+        try: return json.load(open(f))
+        except (OSError, ValueError): pass
+    return []
+def help_for(q, n=3, entries=None):
+    """The guide entries that best match a question: title words count most, then keywords, then the answer text."""
+    qw = _words(q); out = []; trouble = bool(re.search(r"n'?t\b|\bnot\b|broken|error|fail|problem|wrong|stuck", q.lower()))
+    for e in load_help() if entries is None else entries:
+        sc = 3 * len(qw & _words(e["t"])) + 2 * len(qw & _words(e["k"])) + len(qw & _words(e["a"]))
+        if sc and trouble and "problem" in e["k"]: sc += 3   # "my key isn't working" wants the fix, not the shop
+        if sc: out.append((sc, e))
+    out.sort(key=lambda x: -x[0]); return [e for sc, e in out[:n] if sc >= 2]
+def help_prompt(q):
+    hits = help_for(q)
+    guide = "\n".join(f"- {e['t']}: {e['a']}" for e in hits) or "- (nothing in the guide matches this question)"
+    return ("Answer like a good support agent: say exactly what to click or type, step by step, in as few words as that takes. "
+            "For anything about Mercury, Quicksilver, Cinnabar, Final Edit, Metallitor, Metal, keys or the shop, use only the Mercury guide below; "
+            "never invent menus, settings, prices or features. If the guide doesn't cover a Mercury question, say you aren't sure and suggest "
+            f"emailing {SUPPORT}. General questions you can answer normally.\n\nMercury guide:\n{guide}")
+SETTINGS = {"personalization": "personalization wallpaper theme appearance look", "display": "display screen monitor resolution", "sound": "sound audio volume speakers",
+            "network": "network wifi wi-fi internet", "bluetooth": "bluetooth", "devices": "devices printer mouse keyboard", "storage": "storage disk space",
+            "applications": "applications apps default apps", "accounts": "accounts users password", "security": "security firewall", "privacy": "privacy camera microphone location",
+            "accessibility": "accessibility", "power": "power battery sleep", "updates": "updates update", "assistant": "assistant voice", "datetime": "date time clock timezone",
+            "system": "system information about", "activation": "activation key product key", "timemachine": "time machine backup backups", "recovery": "recovery restore point",
+            "developer": "developer ssh"}
+def open_settings(q):
+    """"open wifi settings", "settings for sound", "take me to display settings": opens that Settings page. None if q isn't that."""
+    t = q.strip().lower().rstrip(".!?")
+    m = re.fullmatch(r"(?:open|show|go to|take me to|launch)?\s*(?:the\s+)?(?:settings\s+(?:for|page for)\s+(.+)|(.+?)\s+settings|settings)", t)
+    if not m or not re.match(r"(open|show|go to|take me to|launch|settings)", t): return None
+    what = (m.group(1) or m.group(2) or "").strip()
+    key = next((k for k, words in SETTINGS.items() if what and (what == k or what in words.split() or what in words)), None) if what else "personalization"
+    if key is None: return None
+    subprocess.Popen(["trident-settings", "--page", key], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return f"Opening Settings > {key.replace('timemachine', 'Time Machine').replace('datetime', 'Date & Time').capitalize() if key not in ('timemachine', 'datetime') else {'timemachine': 'Time Machine', 'datetime': 'Date & Time'}[key]}."
 def markup(t):
     """The model writes light Markdown; show bold as bold and keep the rest as typed."""
     t = GLib.markup_escape_text(t); t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t); t = re.sub(r"(?m)^#{1,4} *(.+)$", r"<b>\1</b>", t); return re.sub(r"`([^`\n]+)`", r"<tt>\1</tt>", t)
@@ -191,10 +231,12 @@ class Assistant(Gtk.Window):
         except Exception: return None   # not a command after all: let the model answer
     def run(self, q):
         try:
-            done = calc(q) or quick(q) or self.web(q) or self.act(q)
+            done = calc(q) or quick(q) or open_settings(q) or self.web(q) or self.act(q)
             if done is not None: self.say(done); self.hist.append({"role": "assistant", "content": done}); self.talk(done); return
-            if not self.srv.start(pick(self.mode)[2], lambda s: s and self.say(s)): return
-            sysmsg = {"role": "system", "content": VOICE.system_prompt("You are Mercury Assistant, built into the Mercury operating system. Be clear and brief. You run offline on the user's own computer.")}
+            if not self.srv.start(pick(self.mode)[2], lambda s: s and self.say(s)):
+                hits = help_for(q)   # no model on this PC: the guide still answers
+                self.say("\n\n".join(f"**{e['t']}**\n{e['a']}" for e in hits[:2]) if hits else f"I can't answer that without my model. For help with Mercury, email {SUPPORT}."); return
+            sysmsg = {"role": "system", "content": VOICE.system_prompt("You are Mercury Assistant, built into the Mercury operating system. You run offline on the user's own computer.") + " " + help_prompt(q)}
             body = json.dumps({"messages": [sysmsg] + self.hist[-12:], "stream": True}).encode()
             rq = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions", body, {"Content-Type": "application/json"}); out = ""
             with urllib.request.urlopen(rq, timeout=600) as r:
@@ -219,6 +261,12 @@ def main():
         with M.patch("subprocess.Popen") as po:
             assert "5 minutes" in quick("set a timer for 5 minutes") and po.call_args[0][0][3] == "300" and "call mum" in quick("remind me in 2 hours to call mum") and quick("timer 0 min") and quick("what is a timer") is None and quick("lock the screen") == "Locking."
         assert calc("what is 12 * 7?") == "84" and calc("15% of 80") == "12" and calc("2^10") == "1,024" and calc("1/0") is None and calc("open files") is None and calc("call 555-1234 now") is None and calc("9**9**9") is None
+        assert help_for("how do I update")[0]["t"] == "Update Mercury" and help_for("where do I buy a key")[0]["t"] == "Buy a Mercury key"
+        assert help_for("my wifi isn't working")[0]["t"].startswith("Wi-Fi") and help_for("how much is ultimate")[0]["t"] == "Prices of each edition"
+        assert help_for("zzzz qqqq") == [] and SUPPORT in help_prompt("zzzz")
+        with M.patch("subprocess.Popen") as po:
+            assert open_settings("open wifi settings") and po.call_args[0][0][-1] == "network" and open_settings("settings for sound") and po.call_args[0][0][-1] == "sound"
+            assert open_settings("open time machine settings") == "Opening Settings > Time Machine." and open_settings("what are settings") is None and open_settings("open files") is None
         print("selftest ok"); return
     if "--ask" in sys.argv:
         # Terminal: `ask how do I find big files` (a Mercury command) prints the answer as it comes.
@@ -226,7 +274,7 @@ def main():
         mode = LIC.perk("model")
         srv = Server()
         if not srv.start(pick(mode)[2], lambda st: st and print(st, file=sys.stderr, flush=True)): sys.exit(1)
-        sysmsg = VOICE.system_prompt("You are Mercury Assistant, answering in the Mercury terminal.") + " Be brief. When a command helps, show it on its own line. Mercury runs Linux commands, plus Mercury's own plain-English commands."
+        sysmsg = VOICE.system_prompt("You are Mercury Assistant, answering in the Mercury terminal.") + " When a command helps, show it on its own line. Mercury runs Linux commands, plus Mercury's own plain-English commands. " + help_prompt(q)
         rq = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions", json.dumps({"messages": [{"role": "system", "content": sysmsg}, {"role": "user", "content": q}], "stream": True}).encode(), {"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(rq, timeout=600) as r:

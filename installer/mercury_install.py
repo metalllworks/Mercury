@@ -317,7 +317,8 @@ def _copy_system(mnt, source, progress):
     if p.wait(): raise InstallError(f"Copying failed: {last}")
 def _chroot(mnt, *argv, **kw):
     for a, b in (("/proc", "proc"), ("/sys", "sys"), ("/dev", "dev"), ("/run", "run")):
-        if not os.path.ismount(f"{mnt}/{b}"): sh(["mount", "--rbind", a, f"{mnt}/{b}"])
+        if not os.path.ismount(f"{mnt}/{b}"):
+            sh(["mount", "--rbind", a, f"{mnt}/{b}"]); sh(["mount", "--make-rslave", f"{mnt}/{b}"])   # else unmounting the bind also unmounts the live USB under /run
     if os.path.isdir("/sys/firmware/efi/efivars") and not os.path.ismount(f"{mnt}/sys/firmware/efi/efivars"): pass
     return sh(["chroot", mnt, *argv], **kw)
 def _unmount_binds(mnt):
@@ -331,7 +332,7 @@ def _configure(mnt, root_uuid, esp_uuid, plan, g, disk, log):
     # Files copied off other systems in setup, before the wipe. Links stay links; the first-start helper drops them.
     t = "/var/lib/oobe/transfer"
     if os.path.isdir(t) and not os.path.islink(t) and os.listdir(t):
-        import shutil; shutil.copytree(t, f"{mnt}{t}", symlinks=True, dirs_exist_ok=True); os.chmod(f"{mnt}{t}", 0o700); log("Carried over files from setup")
+        shutil.copytree(t, f"{mnt}{t}", symlinks=True, dirs_exist_ok=True); os.chmod(f"{mnt}{t}", 0o700); log("Carried over files from setup")
     # The Wi-Fi joined during setup comes along, so first start is online and can show the Cinnabar sign-in. Root-only, like NetworkManager keeps them.
     nm = "/etc/NetworkManager/system-connections"
     if os.path.isdir(nm):

@@ -9,6 +9,7 @@ APPS = [("trident-files", "File Manager", "trident.apps.files", "system-file-man
         ("trident-notes", "Sticky Notes", "trident.apps.extra notes", "accessories-text-editor", "Utility;", ""), ("trident-music", "Music", "trident.apps.extra music", "multimedia-audio-player", "AudioVideo;Audio;Player;", ""), ("trident-snake", "Snake", "trident.apps.extra snake", "applications-games", "Game;ArcadeGame;", ""),
         ("trident-security", "Mercury Defender", "trident.apps.security", "security-high", "System;Security;", ""), ("trident-sandbox", "Sandbox", "trident.apps.sandbox", "security-medium", "System;Security;", ""),
         ("trident-import", "Bring your stuff over", "trident.apps.importer", "document-import", "System;Utility;", ""),
+        ("finaledit", "Final Edit Ultimate", "trident.apps.finaledit", "finaledit", "AudioVideo;Video;AudioVideoEditing;", "application/x-final-edit-project;"),
         ("metallitor", "Metallitor", "trident.apps.metallitor", "applications-development", "Development;IDE;TextEditor;", "text/x-python;text/x-csrc;text/x-c++src;text/x-chdr;application/javascript;text/css;application/json;text/x-shellscript;text/markdown;text/x-makefile;")]
 mime = []
 for exe, name, mod, icon, cats, mt in APPS:

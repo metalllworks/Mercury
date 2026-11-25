@@ -627,3 +627,15 @@ def _cu(op):
     return run
 C("check for mercury updates", "Asks Cinnabar whether a newer Mercury is out. Updates are only accepted when signed by Mercury's publisher.", _cu("check"), aliases=("mercury updates", "check mercury update"))
 C("install mercury update", "Installs the newest signed Mercury update from Cinnabar. Every file it replaces is saved first: revert last update puts them back.", _cu("apply"), priv="limitless", aliases=("update mercury",), changes="System files from the update.", reversible="Yes: revert last update.")
+
+def _candy(app, page, what, example):
+    def run(m, a):
+        q = (a or "").strip()
+        if not q: raise MercuryError(f"Say {what}. For example: {example}")
+        if not m.is_gui(): raise MercuryError(f"{app} needs the graphical desktop.")
+        import urllib.parse
+        m.detach(["quicksilver", "--app", app, f"quicksilver://cinnabar/{page}?app#q={urllib.parse.quote(q)}"]); m.say(f"Opening {app}: {q}")
+    return run
+for n, w, f, ex, al in (("play", "Finds a song, artist or album in EarCandy and starts there.", _candy("EarCandy", "earcandy.html", "which song, artist or album", "play blinding lights"), "play blinding lights", ("listen to", "play song", "play music")),
+                        ("watch", "Searches EyeCandy for videos.", _candy("EyeCandy", "eyecandy.html", "what to watch", "watch cooking"), "watch cooking", ("find video",))):
+    if _new(n): C(n, w, f, example=ex, aliases=tuple(x for x in al if _new(x)))

@@ -1,6 +1,6 @@
 [Unit]
-Description=Check Cinnabar for a newer Mercury
+Description=Check for Mercury, system and app updates
 
 [Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'o=$(/usr/lib/mercury/cinnabar-update check); [ $? = 10 ] && notify-send -a "Mercury" -i software-update-available "Mercury update available" "$o Type: install mercury update"; exit 0'
+Type=simple
+ExecStart=/usr/lib/mercury/update-notify

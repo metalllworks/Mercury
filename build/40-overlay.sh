@@ -14,15 +14,17 @@ cp -a "$REPO/rootfs/overlay/." "$R/"
 # Falling-pieces close effect (rootfs/kwin-effects/mercuryfall, built against the image's own libkwin by build/mercuryfall.sh)
 # Quicksilver, Mercury's own browser (vendor/quicksilver), with Cinnabar built in. It is the default for every web link.
 Q="$R/usr/lib/quicksilver"; rm -rf "$Q"; mkdir -p "$Q/cinnabar"
-cp -r "$REPO/vendor/quicksilver/"{quicksilver.py,extensions.py,sync.py,ext,style.css,ui,branding} "$Q/"; cp -r "$REPO/vendor/quicksilver/cinnabar/web" "$Q/cinnabar/"
+cp -r "$REPO/vendor/quicksilver/"{quicksilver.py,extensions.py,sync.py,updater.py,ext,style.css,ui,branding} "$Q/"; cp -r "$REPO/vendor/quicksilver/cinnabar/web" "$Q/cinnabar/"
 chmod -R u=rwX,go=rX "$Q"   # some source files are owner-only; every user must be able to read the browser
 printf '#!/bin/sh\nexec python3 /usr/lib/quicksilver/quicksilver.py "$@"\n' > "$R/usr/bin/quicksilver"; chmod 755 "$R/usr/bin/quicksilver"
 sed "s#@BIN@#/usr/bin/quicksilver#g" "$Q/branding/quicksilver.desktop.in" > "$R/usr/share/applications/quicksilver.desktop"
-install -Dm644 "$Q/branding/quicksilver.svg" "$R/usr/share/icons/hicolor/scalable/apps/quicksilver.svg"
-for s in 16 32 48 64 128 256; do install -Dm644 "$Q/branding/quicksilver-$s.png" "$R/usr/share/icons/hicolor/${s}x${s}/apps/quicksilver.png"; done
+rm -f "$R/usr/share/icons/hicolor/scalable/apps/quicksilver.svg"   # the bare chrome letters vanish on Mercury's panels; the tiled PNGs read everywhere
+for s in 16 22 24 32 48 64 128 256 512; do install -Dm644 "$Q/branding/tile/quicksilver-$s.png" "$R/usr/share/icons/hicolor/${s}x${s}/apps/quicksilver.png"; done
 # EyeCandy (videos) and EarCandy (music) are their own apps: a Quicksilver app window, no browser around them.
-printf '[Desktop Entry]\nType=Application\nName=EyeCandy\nComment=Watch and share videos\nExec=quicksilver --app EyeCandy quicksilver://cinnabar/eyecandy.html?app\nIcon=multimedia-video-player\nTerminal=false\nCategories=AudioVideo;Video;Player;\n' > "$R/usr/share/applications/eyecandy.desktop"
-printf '[Desktop Entry]\nType=Application\nName=EarCandy\nComment=Listen to and share music\nExec=quicksilver --app EarCandy quicksilver://cinnabar/earcandy.html?app\nIcon=audio-x-generic\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n' > "$R/usr/share/applications/earcandy.desktop"
+for s in 16 22 24 32 48 64 128 256 512; do install -Dm644 "$REPO/assets/finaledit/finaledit-$s.png" "$R/usr/share/icons/hicolor/${s}x${s}/apps/finaledit.png"; done
+for n in earcandy eyecandy; do for s in 48 128 256; do install -d "$R/usr/share/icons/hicolor/${s}x${s}/apps"; python3 -c "import sys;from PIL import Image;Image.open(sys.argv[1]).resize((int(sys.argv[3]),)*2,Image.LANCZOS).save(sys.argv[2])" "$Q/cinnabar/web/assets/$n-512.png" "$R/usr/share/icons/hicolor/${s}x${s}/apps/$n.png" $s; done; done
+printf '[Desktop Entry]\nType=Application\nName=EyeCandy\nComment=Watch and share videos\nExec=quicksilver --app EyeCandy quicksilver://cinnabar/eyecandy.html?app\nIcon=eyecandy\nTerminal=false\nCategories=AudioVideo;Video;Player;\n' > "$R/usr/share/applications/eyecandy.desktop"
+printf '[Desktop Entry]\nType=Application\nName=EarCandy\nComment=Listen to and share music\nExec=quicksilver --app EarCandy quicksilver://cinnabar/earcandy.html?app\nIcon=earcandy\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n' > "$R/usr/share/applications/earcandy.desktop"
 for a in "docs Docs Documents x-office-document" "sheets Sheets Spreadsheets x-office-spreadsheet" "slides Slides Presentations x-office-presentation" "index Drive Your\ files\ in\ Cinnabar folder-remote"; do
   set -- $a; printf '[Desktop Entry]\nType=Application\nName=Cinnabar %s\nComment=%s, saved to your Cinnabar account\nExec=quicksilver quicksilver://cinnabar/%s.html\nIcon=%s\nTerminal=false\nCategories=Office;Mercury;\n' "$2" "$3" "$1" "$4" > "$R/usr/share/applications/cinnabar-$(echo $2 | tr A-Z a-z).desktop"; done
 $C apt-get purge -y -qq firefox-esr >/dev/null 2>&1 || true   # Quicksilver replaces it
@@ -32,6 +34,9 @@ for fx in mercuryfall mercurylamp; do if [ -f "$REPO/rootfs/kwin-effects/$fx.so"
 # Packages added after the base was built (KWin for Aquatica's blur and window effects, fastfetch, ...). No recommends: keeps the USB image small.
 # base.list too: a package added there after the rootfs was made would otherwise never reach the image.
 $C apt-get update -q >/dev/null; $C apt-get install -y -q --no-install-recommends -o Dpkg::Options::=--force-confold $(sh "$REPO/build/packages.sh" "$ARCH" "$REPO/rootfs/packages/base.list" "$REPO/rootfs/packages/extra.list") >/dev/null
+# Mac apps: Darling (darlinghq.org), installed from its own release packages kept in vendor/darling.
+# Its GUI packages need Ubuntu 24.04's FFmpeg 6 and libjpeg8: build/compat-libs.sh builds those from source into vendor/darling/compat.
+if ls "$REPO"/vendor/darling/*.deb >/dev/null 2>&1; then mkdir -p "$R/tmp/darling"; cp "$REPO"/vendor/darling/*.deb "$REPO"/vendor/darling/compat/*.deb "$R/tmp/darling/"; $C sh -c 'apt-get install -y -q --no-install-recommends /tmp/darling/*.deb >/dev/null' || echo "warn: Darling did not install"; rm -rf "$R/tmp/darling"; fi
 mkdir -p "$R/usr/share/mercury"; $C dpkg-query -W -f='${Package}\n' > "$R/usr/share/mercury/system-packages.txt"
 python3 "$REPO/tools/gen_launchers.py" "$R"; python3 "$REPO/tools/gen_themes.py" "$REPO/assets/generated" "$R"
 mkdir -p "$R/usr/share/mercury/assets" "$R/usr/lib/python3/dist-packages" "$R/usr/lib/mercury/boot/drivers" "$R/usr/share/doc/mercury"
@@ -88,11 +93,11 @@ OS
 echo 'Mercury 1 Trident (Public Beta 1.1)  \n  \l' > "$R/etc/issue"; printf '\nWelcome to Mercury 1 Trident (Public Beta 1.1) on Hermes.\nType apps for the app menu, help for commands.\n\n' > "$R/etc/motd"; rm -f "$R/etc/update-motd.d/10-uname";
 # Leftovers Mercury doesn't use (xfwm4's own settings, XTerm, picom) stay installed as fallbacks but out of menus
 for d in xfce-wm-settings xfce-wmtweaks-settings xfce-workspaces-settings xterm uxterm debian-xterm debian-uxterm picom display-im7.q16 htop; do f="$R/usr/share/applications/$d.desktop"; [ -f "$f" ] && { grep -q '^NoDisplay=true' "$f" || printf 'NoDisplay=true\n' >> "$f"; }; done; echo mercury > "$R/etc/hostname"; printf '127.0.0.1 localhost\n127.0.1.1 mercury\n::1 localhost\n' > "$R/etc/hosts"
-echo live > "$R/etc/mercury/state"; touch "$R/etc/mercury/live"; echo "Mercury 1 Home" > "$R/etc/mercury/edition"; echo 1.1 > "$R/etc/mercury/version"
+echo live > "$R/etc/mercury/state"; touch "$R/etc/mercury/live"; echo "Mercury 1 Home" > "$R/etc/mercury/edition"; echo 1.2 > "$R/etc/mercury/version"
 sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' "$R/etc/locale.gen"; $C locale-gen >/dev/null; echo 'LANG=en_US.UTF-8' > "$R/etc/default/locale"
 # Hermes is the kernel. Installed from the packages built from this repo's source.
 if [ -n "$X86" ]; then $C dpkg --add-architecture i386 2>/dev/null || true
-mkdir -p "$R/tmp/k"; cp "$KD"/*.deb "$R/tmp/k/"; $C sh -c 'dpkg -i /tmp/k/linux-image-*.deb /tmp/k/linux-headers-*.deb' >/dev/null; rm -rf "$R/tmp/k"; fi   # arm64: Debian's linux-image-arm64 from the package list
+mkdir -p "$R/tmp/k"; cp "$KD"/*_amd64.deb "$R/tmp/k/"; $C sh -c 'dpkg -i /tmp/k/linux-image-*.deb /tmp/k/linux-headers-*.deb' >/dev/null; rm -rf "$R/tmp/k"; fi   # arm64: Debian's linux-image-arm64 from the package list
 $C apt-get update -qq; $C apt-get install -y -qq --no-install-recommends lxpolkit ufw systemd-timesyncd dbus-user-session libpam-systemd rtkit x11-utils xkbset >/dev/null 2>&1 || $C apt-get install -y -qq --no-install-recommends lxpolkit ufw systemd-timesyncd dbus-user-session libpam-systemd rtkit x11-utils >/dev/null
 # Firewall on from the first boot: nothing from the network gets in unless the user opens it (Settings > Security). Outgoing is untouched.
 $C sh -c 'sed -i "s/^ENABLED=.*/ENABLED=yes/" /etc/ufw/ufw.conf; sed -i "s/^DEFAULT_INPUT_POLICY=.*/DEFAULT_INPUT_POLICY=\"DROP\"/" /etc/default/ufw; systemctl enable ufw >/dev/null 2>&1 || true'
@@ -109,7 +114,7 @@ polkit.addRule(function(action, subject) {
   if (subject.user == "lightdm" && action.id.indexOf("org.freedesktop.NetworkManager.") == 0) return polkit.Result.YES;
 });
 PK
-$C sh -c 'systemctl --global enable mercury-update-check.timer 2>/dev/null; systemctl set-default graphical.target; systemctl enable lightdm NetworkManager bluetooth merloader-boot-ok mercury-crash-report mercury-live-readonly mercury-testhook mercury-text-setup systemd-timesyncd systemd-pstore gpm mercury-excursion 2>/dev/null; systemctl mask systemd-networkd-wait-online 2>/dev/null; rm -f /etc/systemd/system/sysinit.target.wants/mercury-drivelock.service; true'
+$C sh -c 'systemctl --global enable mercury-update-check.timer 2>/dev/null; systemctl set-default graphical.target; systemctl enable mercury-edu-lock.timer mercury-usbmux-bridge.socket lightdm NetworkManager bluetooth merloader-boot-ok mercury-crash-report mercury-live-readonly mercury-testhook mercury-text-setup systemd-timesyncd systemd-pstore gpm mercury-excursion 2>/dev/null; systemctl mask systemd-networkd-wait-online 2>/dev/null; rm -f /etc/systemd/system/sysinit.target.wants/mercury-drivelock.service; true'
 printf '[Autoload]\nqemu_fw_cfg\n' >/dev/null; echo qemu_fw_cfg > "$R/etc/modules-load.d/mercury-test.conf"
 $C plymouth-set-default-theme trident >/dev/null 2>&1 || true
 $C update-mime-database /usr/share/mime >/dev/null; $C update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; $C gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true

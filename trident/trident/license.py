@@ -1,6 +1,6 @@
 """Editions: the public build is Mercury Home. Paid features are not part of it."""
 RANK = {"home": 0, "pro": 1, "ultimate": 2}
-PERKS = {"home": dict(model="Lite", excursion=1, desks=3)}
+PERKS = {"home": dict(model="Lite", excursion=2, desks=3)}
 NEEDS = {"screen_record": "pro", "sandbox": "pro", "sandbox_offline": "ultimate", "instant_replay": "ultimate"}
 def normalize(key): return ""
 def pretty(key): return ""

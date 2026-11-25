@@ -7,10 +7,10 @@ from . import paths as PATHS
 FLATHUB = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 STEAM_DEB = "https://cdn.fastly.steamstatic.com/client/installer/steam.deb"
 FRIENDLY = {"firefox": ("apt", "firefox-esr"), "chromium": ("apt", "chromium"), "chrome": ("apt", "chromium"), "vlc": ("apt", "vlc"), "gimp": ("apt", "gimp"), "libreoffice": ("apt", "libreoffice"), "wine": ("apt", "wine"),
-            "sober": ("flatpak", "org.vinegarhq.Sober"), "roblox": ("flatpak", "org.vinegarhq.Sober"), "steam": ("url-deb", STEAM_DEB), "flatpak": ("apt", "flatpak"), "discord": ("flatpak", "com.discordapp.Discord"), "spotify": ("flatpak", "com.spotify.Client"), "obs": ("apt", "obs-studio"),
+            "sober": ("flatpak", "org.vinegarhq.Sober"), "roblox": ("flatpak", "org.vinegarhq.Sober"), "roblox studio": ("flatpak", "org.vinegarhq.Vinegar"), "vinegar": ("flatpak", "org.vinegarhq.Vinegar"), "steam": ("url-deb", STEAM_DEB), "flatpak": ("apt", "flatpak"), "discord": ("flatpak", "com.discordapp.Discord"), "spotify": ("flatpak", "com.spotify.Client"), "obs": ("apt", "obs-studio"),
             # games and launchers (Flathub IDs)
             "heroic": ("flatpak", "com.heroicgameslauncher.hgl"), "epic games": ("flatpak", "com.heroicgameslauncher.hgl"), "gog": ("flatpak", "com.heroicgameslauncher.hgl"),
-            "lutris": ("flatpak", "net.lutris.Lutris"), "bottles": ("flatpak", "com.usebottles.bottles"), "protonup": ("flatpak", "net.davidotek.pupgui2"), "protonup-qt": ("flatpak", "net.davidotek.pupgui2"),
+            "lutris": ("flatpak", "net.lutris.Lutris"), "epic games launcher": ("flatpak", "com.heroicgameslauncher.hgl"), "bottles": ("flatpak", "com.usebottles.bottles"), "protonup": ("flatpak", "net.davidotek.pupgui2"), "protonup-qt": ("flatpak", "net.davidotek.pupgui2"),
             "minecraft": ("flatpak", "org.prismlauncher.PrismLauncher"), "prism launcher": ("flatpak", "org.prismlauncher.PrismLauncher"), "retroarch": ("flatpak", "org.libretro.RetroArch"),
             "dolphin emulator": ("flatpak", "org.DolphinEmu.dolphin-emu"), "ppsspp": ("flatpak", "org.ppsspp.PPSSPP"), "pcsx2": ("flatpak", "net.pcsx2.PCSX2"),
             "gamemode": ("apt", "gamemode"), "mangohud": ("apt", "mangohud"),
@@ -19,7 +19,7 @@ FRIENDLY = {"firefox": ("apt", "firefox-esr"), "chromium": ("apt", "chromium"), 
             "signal": ("flatpak", "org.signal.Signal"), "slack": ("flatpak", "com.slack.Slack"), "zoom": ("flatpak", "us.zoom.Zoom"), "vscode": ("flatpak", "com.visualstudio.code"),
             "visual studio code": ("flatpak", "com.visualstudio.code"), "obsidian": ("flatpak", "md.obsidian.Obsidian"), "blender": ("flatpak", "org.blender.Blender"), "krita": ("flatpak", "org.kde.krita"),
             "kdenlive": ("flatpak", "org.kde.kdenlive"), "audacity": ("flatpak", "org.audacityteam.Audacity"), "inkscape": ("flatpak", "org.inkscape.Inkscape"), "handbrake": ("flatpak", "fr.handbrake.ghb")}
-FORMATS = (".mrc", ".deb", ".rpm", ".flatpakref", ".flatpakrepo", ".flatpak", ".appimage", ".exe", ".msi", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".zip", ".dmg")
+FORMATS = (".app", ".mrc", ".deb", ".rpm", ".flatpakref", ".flatpakrepo", ".flatpak", ".appimage", ".exe", ".msi", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".zip", ".dmg")
 DB = lambda: os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "mercury/apps.json")
 def _db():
     try:
@@ -74,9 +74,44 @@ def install_rpm(m, path):
     if not debs: raise CommandFailed("alien couldn't convert this package.")
     return install_deb(m, debs[0])
 def _user_remote(m, name, url): m.sh(["flatpak", "remote-add", "--user", "--if-not-exists", name, url], quiet=True)
+# Apps whose makers ship them only as Microsoft Store or Mac App Store apps, which nothing outside Windows or macOS can open:
+# the maker's own web version, and the person is told that's what they got. (window name, address, why)
+WEB = {"netflix": ("Netflix", "https://www.netflix.com", "Netflix's Windows app is a Microsoft Store app"),
+       "disney+": ("Disney+", "https://www.disneyplus.com", "Disney+'s Windows app is a Microsoft Store app"), "disney plus": ("Disney+", "https://www.disneyplus.com", "Disney+'s Windows app is a Microsoft Store app"),
+       "apple music": ("Apple Music", "https://music.apple.com", "Apple Music's Windows app is a Microsoft Store app"),
+       "audible": ("Audible", "https://www.audible.com/library", "Audible no longer makes a desktop app"),
+       "goodnotes": ("Goodnotes", "https://web.goodnotes.com", "Goodnotes' Windows app is a Microsoft Store app")}
+DRM = {"Netflix", "Disney+", "Apple Music", "Audible"}
+# The real desktop app. Linux versions where the maker has one; otherwise the Windows installer, which sets itself up like any .exe (mercury-windows-app).
+VENDOR_PAGE = {"fl studio": "https://www.image-line.com/fl-studio-download/", "ableton": "https://www.ableton.com/en/trial/", "ableton live": "https://www.ableton.com/en/trial/",
+               "clip studio paint": "https://www.clipstudio.net/en/", "affinity photo": "https://affinity.serif.com/", "affinity": "https://affinity.serif.com/",
+               "winrar": "https://www.rarlab.com/download.htm", "davinci resolve": "https://www.blackmagicdesign.com/products/davinciresolve", "1password": "https://1password.com/downloads/linux",
+               "battle.net": "https://download.battle.net/", "blizzard": "https://download.battle.net/", "ea app": "https://www.ea.com/ea-app", "backblaze": "https://www.backblaze.com/",
+               "word": "https://www.office.com", "excel": "https://www.office.com", "powerpoint": "https://www.office.com", "onenote": "https://www.office.com", "microsoft office": "https://www.office.com", "office": "https://www.office.com",
+               "notion": "https://www.notion.so/desktop", "evernote": "https://evernote.com/download", "grammarly": "https://www.grammarly.com/desktop", "kindle": "https://www.amazon.com/kindle-dbs/fd/kcp",
+               "itunes": "https://www.apple.com/itunes/", "capcut": "https://www.capcut.com/"}
+def install_web(m, key):
+    name, url, why = WEB[key]
+    if name in DRM:   # Quicksilver's engine has no Widevine; Firefox downloads Google's on first use
+        if not shutil.which("firefox-esr") and not shutil.which("firefox"): install_named_apt(m, "firefox-esr")
+        exec_ = f"{'firefox-esr' if shutil.which('firefox-esr') else 'firefox'} --new-window {url}"
+    else: exec_ = f"quicksilver --app {shlex.quote(name)} {url}"
+    desktop(name, exec_, "web-" + re.sub(r"\W+", "-", name.lower()), "applications-internet"); _record(name, "web", url=url)
+    m.say(f"{name} is in your apps as its web version: {why}, and Store apps only open on Windows."); return name
+def install_vendor(m, key):
+    url = VENDOR_PAGE[key]; subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    m.say("Opened the official download page for the real app. Open what you download and it installs like on Windows."
+          + (" Microsoft 365's installer often fails outside Windows; Office 2016 to 2021 installers work better." if key in ("word", "excel", "powerpoint", "onenote", "office", "microsoft office") else "")); return key
 def install_flatpak_id(m, appid):
     _user_remote(m, "flathub", FLATHUB); m.say(f"Installing {appid} from Flathub.")
-    m.sh(["flatpak", "install", "--user", "-y", "--noninteractive", "flathub", appid]); _record(appid, "flatpak", appid=appid); return appid
+    m.sh(["flatpak", "install", "--user", "-y", "--noninteractive", "flathub", appid]); _record(appid, "flatpak", appid=appid)
+    if appid == "org.vinegarhq.Sober": _roblox_entry()
+    return appid
+def _roblox_entry():
+    d = os.path.expanduser("~/.local/share/applications"); os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "org.vinegarhq.Sober.desktop"), "w") as f:
+        f.write("[Desktop Entry]\nType=Application\nName=Roblox\nComment=Play Roblox\nExec=flatpak run org.vinegarhq.Sober %u\n"
+                "Icon=org.vinegarhq.Sober\nCategories=Game;\nMimeType=x-scheme-handler/roblox-player;x-scheme-handler/roblox;\nStartupWMClass=org.vinegarhq.Sober\n")
 def install_flatpak_file(m, path, fmt):
     if fmt == ".flatpakrepo":
         n = re.sub(r"\W+", "-", os.path.basename(path).rsplit(".", 1)[0]).lower()
@@ -103,6 +138,42 @@ def install_windows(m, path, fmt):
     setup = fmt != ".exe" or re.search(r"setup|install|installer|_x64|-x64", os.path.basename(p), re.I)
     r = subprocess.run(["mercury-windows-app", p]); desktop(n, f"mercury-windows-app {shlex.quote(p)}", "windows-" + n.lower(), "application-x-ms-dos-executable") if not setup else None
     _record(n, "wine", prefix=prefix, source=p); m.say(f"{n} finished setting up." if r.returncode == 0 else f"{n} stopped with code {r.returncode}."); return n
+def _mac_archs(binary):
+    """CPU types a Mach-O program is built for: {"x86_64", "arm64", ...}."""
+    import struct
+    names = {0x01000007: "x86_64", 0x0100000C: "arm64", 7: "i386"}
+    try:
+        with open(binary, "rb") as f: head = f.read(4096)
+        magic = struct.unpack(">I", head[:4])[0]
+        if magic in (0xCAFEBABE, 0xCAFEBABF):   # universal: a list of slices
+            n = struct.unpack(">I", head[4:8])[0]; step = 20 if magic == 0xCAFEBABE else 32
+            return {names.get(struct.unpack(">I", head[8 + i * step:12 + i * step])[0], "other") for i in range(min(n, 20))}
+        if magic in (0xCFFAEDFE, 0xCEFAEDFE): return {names.get(struct.unpack("<I", head[4:8])[0], "other")}
+    except (OSError, struct.error): pass
+    return set()
+def install_mac(m, path, fmt):
+    import plistlib, tempfile
+    if not shutil.which("darling"): raise CommandFailed("Mac app support isn't installed on this computer.")
+    tmp = None; p = os.path.abspath(path)
+    if fmt == ".dmg":
+        tmp = tempfile.mkdtemp(prefix="mercury-dmg-"); m.say(f"Opening {os.path.basename(p)}.")
+        m.sh(["7z", "x", "-y", f"-o{tmp}", p], quiet=True, check=False)
+        apps = sorted((os.path.join(d, x) for d, ds, _ in os.walk(tmp) for x in ds if x.endswith(".app") and ".app/" not in os.path.join(d, x)[len(tmp):] + "/"), key=len)
+        if not apps: shutil.rmtree(tmp, ignore_errors=True); raise CommandFailed("There's no Mac app inside that disk image.")
+        p = apps[0]
+    try: info = plistlib.load(open(os.path.join(p, "Contents/Info.plist"), "rb"))
+    except (OSError, ValueError, plistlib.InvalidFileException): info = {}
+    name = info.get("CFBundleDisplayName") or info.get("CFBundleName") or os.path.basename(p)[:-4]; exe = info.get("CFBundleExecutable") or os.path.basename(p)[:-4]
+    archs = _mac_archs(os.path.join(p, "Contents/MacOS", exe))
+    if archs and "x86_64" not in archs:
+        tmp and shutil.rmtree(tmp, ignore_errors=True); raise CommandFailed(f"{name} is built only for Apple's own chips, so it can't run on this PC's processor.")
+    dest = os.path.expanduser(f"~/.darling/Applications/{os.path.basename(p)}")
+    os.makedirs(os.path.dirname(dest), exist_ok=True); shutil.rmtree(dest, ignore_errors=True); shutil.copytree(p, dest, symlinks=True)
+    tmp and shutil.rmtree(tmp, ignore_errors=True)
+    slug = re.sub(r"\W+", "-", name.lower()).strip("-")
+    desktop(name, f"darling {shlex.quote('/Applications/' + os.path.basename(p) + '/Contents/MacOS/' + exe)}", "mac-" + slug, "application-x-apple-diskimage")
+    _record(name, "mac", path=dest)
+    m.say(f"{name} is in your apps. Mac apps run through Darling: command-line tools and simple apps work, and many big apps with windows don't open yet."); return name
 def install_archive(m, path, fmt):
     n = re.sub(fr"{re.escape(fmt)}$", "", os.path.basename(path), flags=re.I); d = os.path.expanduser(f"~/Applications/{n}"); os.makedirs(d, exist_ok=True)
     m.sh(["unzip", "-q", "-o", path, "-d", d] if fmt == ".zip" else ["7z", "x", "-y", f"-o{d}", path] if fmt == ".dmg" else ["bsdtar", "-xf", path, "-C", d], quiet=fmt == ".dmg"); _record(n, "archive", path=d)
@@ -177,6 +248,8 @@ def sandbox_argv(d, man, argv):
     return a + argv
 def _entry_argv(d, man):
     e = os.path.join(d, man["entry"])
+    if e.endswith(".metal"): return [sys.executable, "-m", "mercury.metal", e]   # Mercury Metal, the preferred language for apps
+    if e.endswith((".html", ".htm")): return ["quicksilver", "--app", man.get("name", "App"), "file://" + e]   # a web app
     return [sys.executable, "-m", "mercury.shell", "--run", e] if e.endswith((".mer", ".mbc")) else [e]
 def run_app_id(m, appid):
     d = os.path.expanduser(f"~/.local/share/mercury/apps/{appid}"); p = os.path.join(d, "manifest.json")
@@ -205,6 +278,8 @@ def install(m, a):
     a = a.strip()
     if not a: raise MercuryError("What should I install?", "install Firefox")
     a = re.sub(r"^(?:the\s+)", "", a, flags=re.I)
+    if os.path.exists("/usr/lib/mercury/edu-lock") and subprocess.run(["/usr/lib/mercury/edu-lock", "check", a.lower(), *(FRIENDLY[a.lower()][1:] if a.lower() in FRIENDLY else ())], capture_output=True).returncode:
+        raise MercuryError("Education editions of Mercury can't install games or Steam.")
     if re.match(r"^https?://", a):
         f = fmt_of(a)
         if not f: raise MercuryError("I can't tell what kind of package that link is.")
@@ -214,6 +289,8 @@ def install(m, a):
     if f:
         return install_file(m, PATHS.resolve(a, os.getcwd()))
     low = a.lower()
+    if low in WEB and low not in FRIENDLY: return install_web(m, low)
+    if low in VENDOR_PAGE and low not in FRIENDLY: return install_vendor(m, low)
     if low in FRIENDLY:
         k, v = FRIENDLY[low]
         if k == "apt": return install_named_apt(m, v)
@@ -237,6 +314,7 @@ def install_file(m, p):
     if f == ".rpm": return install_rpm(m, p)
     if f in (".flatpak", ".flatpakref", ".flatpakrepo"): return install_flatpak_file(m, p, f)
     if f == ".appimage": return install_appimage(m, p)
+    if f in (".dmg", ".app"): return install_mac(m, p, f)
     if f in (".exe", ".msi"): return install_windows(m, p, f)
     return install_archive(m, p, f)
 def uninstall(m, a):
@@ -253,11 +331,19 @@ def uninstall(m, a):
     if k == "deb":
         if e["package"].startswith(("linux-image", "hermes", "mercury", "trident")): raise MercuryError(f"{e['package']} is part of Mercury itself and can't be removed this way.")
         _can_root(m); _apt(m, "remove", e["package"])
-    elif k == "flatpak": m.sh(["flatpak", "uninstall", "--user", "-y", e["appid"]])
+    elif k == "flatpak":
+        m.sh(["flatpak", "uninstall", "--user", "-y", e["appid"]])
+        if e["appid"] == "org.vinegarhq.Sober":
+            try: os.remove(os.path.expanduser("~/.local/share/applications/org.vinegarhq.Sober.desktop"))
+            except FileNotFoundError: pass
     elif k in ("appimage",):
         os.unlink(e["path"]); [os.unlink(p) for p in glob.glob(os.path.expanduser(f"~/.local/share/applications/mercury-appimage-{low}.desktop"))]
     elif k in ("archive", "mrc"):
         shutil.rmtree(e["path"], ignore_errors=True); [os.unlink(p) for p in glob.glob(os.path.expanduser(f"~/.local/share/applications/mercury-*{low}*.desktop"))]
+    elif k == "mac":
+        shutil.rmtree(e["path"], ignore_errors=True); [os.unlink(p) for p in glob.glob(os.path.expanduser(f"~/.local/share/applications/mercury-mac-*{low}*.desktop"))]
+    elif k == "web":
+        [os.unlink(p) for p in glob.glob(os.path.expanduser(f"~/.local/share/applications/mercury-web-{re.sub(r'[^a-z0-9]+', '-', low)}.desktop"))]
     elif k == "wine":
         subprocess.run(["mercury-windows-app", "--remove", os.path.basename(e["prefix"].rstrip("/"))], capture_output=True); shutil.rmtree(e["prefix"], ignore_errors=True)
         [os.unlink(p) for p in glob.glob(os.path.expanduser(f"~/.local/share/applications/mercury-w*-{low}.desktop"))]

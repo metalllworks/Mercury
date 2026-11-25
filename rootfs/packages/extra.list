@@ -14,3 +14,10 @@ playerctl
 libkf6config-bin
 clamav
 clamav-freshclam
+usbmuxd
+libimobiledevice-utils
+python3-mlt
+melt
+frei0r-plugins
+python3-pylsp
+clangd

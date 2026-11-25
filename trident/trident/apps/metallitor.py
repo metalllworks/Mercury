@@ -2,11 +2,31 @@
 """Metallitor: Mercury's code editor and IDE. A project folder on the left, tabbed editors with highlighting for most
 languages, find and replace, find in project, quick open, Run (F5) into a real terminal, and Git status.
 metallitor [folder or file]"""
-import fnmatch, json, os, re, shlex, subprocess, sys
+import fnmatch, json, os, re, shlex, shutil, subprocess, sys, tempfile, threading
 import gi
-gi.require_version("GtkSource", "4"); gi.require_version("Vte", "2.91")
-from gi.repository import GtkSource, Vte, Gio, Pango
+gi.require_version("GtkSource", "4")
+from gi.repository import GtkSource, Gio, Pango, GObject
+try: gi.require_version("Vte", "2.91"); from gi.repository import Vte
+except (ValueError, ImportError): Vte = None   # Windows has no VTE (it needs Unix ptys): RunPanel stands in
 from trident.apps.base import *
+from trident.apps import lsp
+
+class LspCompletion(GObject.Object, GtkSource.CompletionProvider):
+    """Completion from the language server, as you type or with Ctrl+Space."""
+    def __init__(self, doc): super().__init__(); self.doc = doc
+    def do_get_name(self): return "Code"
+    def do_get_priority(self): return 10
+    def do_match(self, context): return self.doc.server is not None
+    def do_populate(self, context):
+        d = self.doc; it = context.get_iter()[1] if isinstance(context.get_iter(), tuple) else context.get_iter()
+        d.flush()
+        def got(res):
+            items = (res or {}).get("items", []) if isinstance(res, dict) else (res or [])
+            props = [GtkSource.CompletionItem(label=i.get("label", ""), text=(i.get("textEdit") or {}).get("newText") or i.get("insertText") or i.get("label", ""),
+                                              info=(i.get("detail") or "") + ("\n" + i["documentation"] if isinstance(i.get("documentation"), str) else "")) for i in items[:200]]
+            try: context.add_proposals(self, props, True)
+            except Exception: pass
+        d.server.request("textDocument/completion", d.server.at(d.path, it.get_line(), it.get_line_offset()), got)
 
 CONF = os.path.expanduser("~/.config/mercury/metallitor.json")
 SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "target", "build", "dist", ".cache", ".mypy_cache", ".pytest_cache"}
@@ -14,13 +34,15 @@ COMMENT = {"python": "#", "sh": "#", "ruby": "#", "perl": "#", "yaml": "#", "tom
            "c": "//", "cpp": "//", "chdr": "//", "cpphdr": "//", "js": "//", "typescript": "//", "rust": "//", "go": "//", "java": "//", "kotlin": "//", "swift": "//", "csharp": "//", "php": "//", "dart": "//",
            "lua": "--", "sql": "--", "haskell": "--", "ini": ";", "latex": "%", "matlab": "%"}
 TEMPLATES = {
+    "Mercury Metal app": {"main.metal": '# {name}, written in Mercury Metal\nlet clicks = 0\n\nfunction hello()\n    set clicks to clicks + 1\n    put "Hello, " + field("who") + "! (" + clicks + ")" into answer\nend\n\npage "{name}"\n    heading "{name}"\n    input who "Your name"\n    button "Say hello" does hello\n    text "" called answer\nend\n',
+                          "README.md": "# {name}\n\nRun: metal main.metal\nBuild one runnable file: metal build main.metal\n"},
+    "Mercury Metal server": {"server.metal": '# {name}: a web server in Mercury Metal\nlet visits = 0\n\nserve on 8080\n    when get "/"\n        set visits to visits + 1\n        respond "<h1>{name}</h1><p>Visit number " + visits + "</p>"\n    end\n    when get "/api"\n        respond {"name": "{name}", "visits": visits}\n    end\nend\n'},
     "Python app": {"main.py": 'def main():\n    print("Hello from Python")\n\n\nif __name__ == "__main__":\n    main()\n', "README.md": "# {name}\n\nRun: python3 main.py\n"},
     "Web page": {"index.html": '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>{name}</title>\n  <link rel="stylesheet" href="style.css">\n</head>\n<body>\n  <h1>{name}</h1>\n  <script src="app.js"></script>\n</body>\n</html>\n',
                  "style.css": "body {\n  font-family: system-ui, sans-serif;\n  margin: 40px;\n}\n", "app.js": 'console.log("ready");\n'},
     "C program": {"main.c": '#include <stdio.h>\n\nint main(void) {\n    printf("Hello from C\\n");\n    return 0;\n}\n', "Makefile": "main: main.c\n\tcc -Wall -O2 -o main main.c\n\nrun: main\n\t./main\n"},
-    "Mercury app (.mrc)": {"manifest.json": '{\n  "id": "org.example.{slug}",\n  "name": "{name}",\n  "version": "1.0.0",\n  "entry": "run",\n  "permissions": ["display"]\n}\n',
-                           "run": '#!/bin/sh\nexec python3 "$(dirname "$0")/main.py" "$@"\n',
-                           "main.py": 'import gi\ngi.require_version("Gtk", "3.0")\nfrom gi.repository import Gtk\n\nw = Gtk.Window(title="{name}")\nw.add(Gtk.Label(label="Hello from {name}"))\nw.set_default_size(420, 240)\nw.connect("destroy", Gtk.main_quit)\nw.show_all()\nGtk.main()\n'},
+    "Mercury app (.mrc)": {"manifest.json": '{\n  "id": "org.example.{slug}",\n  "name": "{name}",\n  "version": "1.0.0",\n  "entry": "main.metal",\n  "permissions": ["display", "network"]\n}\n',
+                           "main.metal": 'page "{name}"\n    heading "Hello from {name}"\n    text "Made in Mercury Metal."\nend\n'},
     "Empty folder": {},
 }
 
@@ -29,6 +51,9 @@ def fill(body, name, slug): return body.replace("{name}", name).replace("{slug}"
 def run_command(folder, path):
     """What Run does for this project or file, as a shell line (run from the project folder), or None."""
     has = lambda n: os.path.exists(os.path.join(folder, n)); q = shlex.quote
+    linux = sys.platform.startswith("linux"); frozen = getattr(sys, "frozen", False)
+    py = "python" if os.name == "nt" else "python3"
+    out = "/tmp/metallitor-run" if linux else q(os.path.join(tempfile.gettempdir(), "metallitor-run" + (".exe" if os.name == "nt" else "")))
     ext = os.path.splitext(path or "")[1].lower()
     if has("manifest.json") and has("run"): return "mercury build project"
     if has("package.json"):
@@ -38,17 +63,91 @@ def run_command(folder, path):
     if has("Cargo.toml"): return "cargo run"
     if has("go.mod"): return "go run ."
     if has("Makefile") or has("makefile"): return "make run 2>/dev/null || make"
-    if ext == ".py": return f"python3 {q(path)}"
+    if ext == ".metal": return f"{q(sys.executable)} --metal {q(path)}" if frozen else f"metal {q(path)}"
+    if ext == ".py": return f"{py} {q(path)}"
     if ext in (".sh", ".bash"): return f"bash {q(path)}"
-    if ext == ".c": return f"cc -Wall -o /tmp/metallitor-run {q(path)} && /tmp/metallitor-run"
-    if ext in (".cpp", ".cc", ".cxx"): return f"c++ -Wall -o /tmp/metallitor-run {q(path)} && /tmp/metallitor-run"
+    if ext == ".c": return f"cc -Wall -o {out} {q(path)} && {out}"
+    if ext in (".cpp", ".cc", ".cxx"): return f"c++ -Wall -o {out} {q(path)} && {out}"
     if ext == ".js": return f"node {q(path)}"
-    if ext in (".html", ".htm"): return f"quicksilver {q(path)}"
-    if ext == ".rs": return f"rustc -o /tmp/metallitor-run {q(path)} && /tmp/metallitor-run"
+    if ext in (".html", ".htm"): return f"quicksilver {q(path)}" if linux else f"open {q(path)}"
+    if ext == ".rs": return f"rustc -o {out} {q(path)} && {out}"
     if ext == ".go": return f"go run {q(path)}"
     if ext == ".lua": return f"lua {q(path)}"
-    if has("main.py"): return "python3 main.py"
+    if has("main.py"): return f"{py} main.py"
     return None
+
+def split_chain(line):
+    """A Run line such as  cd 'x y' && clear && make run 2>/dev/null || make  as [(op, argv)], op being "", "&&" or "||"."""
+    lx = shlex.shlex(line, posix=True, punctuation_chars="&|>"); lx.whitespace_split = True
+    out, op, argv, toks = [], "", [], list(lx)
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t in ("&&", "||"): out.append((op, argv)); op, argv = t, []
+        elif t in (">", ">>"):
+            if argv and argv[-1] in ("1", "2"): argv.pop()
+            i += 1   # output redirection: the panel shows everything anyway
+        else: argv.append(t)
+        i += 1
+    if argv: out.append((op, argv))
+    return out
+
+class RunPanel(Gtk.Box):
+    """Run output for systems without VTE: shows what the program prints, and the line typed below goes to it (or runs as a command)."""
+    __gsignals__ = {"child-exited": (GObject.SignalFlags.RUN_FIRST, None, (int,))}
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL); self.cwd = os.path.expanduser("~"); self.proc = None; self.steps = []; self.limit = 10000
+        self.view = Gtk.TextView(editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR); self.buf = self.view.get_buffer()
+        sw = Gtk.ScrolledWindow(); sw.add(self.view); self.pack_start(sw, True, True, 0)
+        self.entry = Gtk.Entry(placeholder_text="Input for the running program, or a command (cd, python, git...), then Enter")
+        self.entry.connect("activate", self.on_enter); self.pack_start(self.entry, False, False, 0)
+    def set_scrollback_lines(self, n): self.limit = n
+    def set_font(self, f): self.view.override_font(f)
+    def grab_focus(self): self.entry.grab_focus()
+    def spawn_async(self, _pty, cwd, *_): self.cwd = cwd or self.cwd
+    def write(self, text):
+        self.buf.insert(self.buf.get_end_iter(), text)
+        if self.buf.get_line_count() > self.limit: self.buf.delete(self.buf.get_start_iter(), self.buf.get_iter_at_line(self.buf.get_line_count() - self.limit))
+        self.view.scroll_to_iter(self.buf.get_end_iter(), 0, False, 0, 0); return False
+    def feed_child(self, data):
+        for line in data.decode(errors="replace").replace("\x15", "").splitlines():
+            if line.strip(): self.start(line)
+    def on_enter(self, e):
+        line = e.get_text(); e.set_text("")
+        if self.proc and self.proc.poll() is None:
+            self.write(line + "\n")
+            try: self.proc.stdin.write((line + "\n").encode()); self.proc.stdin.flush()
+            except OSError: pass
+        elif line.strip(): self.write(f"> {line}\n"); self.start(line)
+    def start(self, line):
+        if self.proc and self.proc.poll() is None: self.proc.kill()
+        try: self.steps = split_chain(line)
+        except ValueError as ex: self.write(f"Can't read that line: {ex}\n"); return
+        self.step(0)
+    def step(self, rc):
+        while self.steps:
+            op, argv = self.steps.pop(0)
+            if (op == "&&" and rc != 0) or (op == "||" and rc == 0): continue
+            if argv[0] == "cd":
+                d = os.path.join(self.cwd, os.path.expanduser(argv[1] if len(argv) > 1 else "~"))
+                if os.path.isdir(d): self.cwd, rc = os.path.normpath(d), 0
+                else: self.write(f"No folder called {d}\n"); rc = 1
+                continue
+            if argv[0] == "clear": self.buf.set_text(""); rc = 0; continue
+            if argv[0] == "open" and os.name == "nt":
+                try: os.startfile(os.path.join(self.cwd, argv[1])); rc = 0
+                except (OSError, IndexError) as ex: self.write(f"{ex}\n"); rc = 1
+                continue
+            exe = shutil.which(argv[0]) or argv[0]
+            env = dict(os.environ, PYTHONUNBUFFERED="1")
+            try: self.proc = subprocess.Popen([exe] + argv[1:], cwd=self.cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except OSError: self.write(f"{argv[0]} isn't installed, or isn't on PATH.\n"); rc = 127; continue
+            threading.Thread(target=self.pump, args=(self.proc,), daemon=True).start(); return
+        if rc: self.write(f"\n[exited with code {rc}]\n")
+    def pump(self, p):
+        for chunk in iter(lambda: p.stdout.read1(4096), b""): GLib.idle_add(self.write, chunk.decode(errors="replace"))
+        rc = p.wait(); GLib.idle_add(lambda: (self.step(rc) if p is self.proc else None, False)[1])
 
 def project_files(folder, limit=20000):
     out = []
@@ -93,11 +192,47 @@ class Doc:
             if lang and lang.get_id() == "python" and lm.get_language("python3"): lang = lm.get_language("python3")
             self.buf.set_language(lang)
             self.view.set_insert_spaces_instead_of_tabs("\t" not in text[:20000] and not path.endswith(("Makefile", "makefile", ".mk", ".go")))
-        self.buf.set_modified(False)
+        self.buf.set_modified(False); self.server = None; self.pending = None
+        self.err_tag = self.buf.create_tag("lsp-error", underline=Pango.Underline.ERROR); self.warn_tag = self.buf.create_tag("lsp-warn", underline=Pango.Underline.ERROR, underline_rgba=Gdk.RGBA(1, .7, .2, 1))
+        self.diags = []; self.view.set_has_tooltip(True); self.view.connect("query-tooltip", self.tooltip); self.attach()
         self.label = Gtk.Label(); self.tab = Gtk.Box(spacing=6); self.tab.pack_start(self.label, False, False, 0)
         x = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU); x.set_relief(Gtk.ReliefStyle.NONE); x.connect("clicked", lambda *_: ide.close(self)); self.tab.pack_start(x, False, False, 0); self.tab.show_all()
         self.buf.connect("modified-changed", lambda *_: self.retitle()); self.buf.connect("notify::cursor-position", lambda *_: ide.status_pos(self))
         self.page = scrolled(self.view); self.page.doc = self; self.retitle()
+    def metal_check(self):
+        self.metal_pending = None
+        from mercury import metal
+        self.show_diags([{"range": {"start": {"line": ln - 1, "character": 0}, "end": {"line": ln - 1, "character": 999}}, "severity": 1, "message": msg} for ln, msg in metal.check(self.text())])
+        self.ide.on_switch(); return False
+    def attach(self):
+        lang = self.buf.get_language()
+        if lang and lang.get_id() == "metal" and not getattr(self, "metal_on", False):
+            self.metal_on = True; self.metal_pending = None
+            self.buf.connect("changed", lambda *_: self.metal_pending or setattr(self, "metal_pending", GLib.timeout_add(300, self.metal_check))); GLib.idle_add(self.metal_check); return
+        if self.server or not self.path or not lang: return
+        self.server, self.lsp_lang = self.ide.lsp.for_lang(lang.get_id(), self.ide.folder or os.path.dirname(self.path))
+        if not self.server: return
+        self.server.open(self.path, self.lsp_lang, self.text()); self.view.get_completion().add_provider(LspCompletion(self))
+        self.buf.connect("changed", lambda *_: self.pending or setattr(self, "pending", GLib.timeout_add(250, self.flush)))
+    def flush(self):
+        if self.pending: GLib.source_remove(self.pending) if self.pending is not True else None
+        self.pending = None
+        if self.server: self.server.change(self.path, self.text())
+        return False
+    def show_diags(self, diags):
+        self.diags = diags; self.buf.remove_tag(self.err_tag, self.buf.get_start_iter(), self.buf.get_end_iter()); self.buf.remove_tag(self.warn_tag, self.buf.get_start_iter(), self.buf.get_end_iter())
+        for dg in diags:
+            r = dg["range"]; a = self.pos_iter(r["start"]); b = self.pos_iter(r["end"])
+            if a.equal(b): b.forward_to_line_end()
+            self.buf.apply_tag(self.err_tag if dg.get("severity", 1) == 1 else self.warn_tag, a, b)
+    def pos_iter(self, p):
+        it = self.buf.get_iter_at_line(min(p["line"], self.buf.get_line_count() - 1)); it.forward_chars(min(p["character"], max(0, it.get_chars_in_line() - 1))); return it
+    def tooltip(self, view, x, y, kb, tip):
+        bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.TEXT, x, y); ok, it = view.get_iter_at_location(bx, by)
+        if not ok: return False
+        msgs = [dg["message"] for dg in self.diags if dg["range"]["start"]["line"] <= it.get_line() <= dg["range"]["end"]["line"]]
+        if not msgs: return False
+        tip.set_text("\n".join(msgs[:5])); return True
     def name(self): return os.path.basename(self.path) if self.path else "Untitled"
     def retitle(self):
         self.label.set_text(("● " if self.buf.get_modified() else "") + self.name()); self.label.set_tooltip_text(self.path or "Not saved yet")
@@ -113,15 +248,17 @@ class Doc:
         except OSError as e: error(self.ide.w, "Couldn't save", str(e)); return False
         self.path = path; self.buf.set_modified(False); self.retitle()
         if not self.buf.get_language(): self.buf.set_language(GtkSource.LanguageManager.get_default().guess_language(path, None))
+        if self.server: self.server.save(path)
+        else: self.attach()
         self.ide.refresh_git(); return True
 
 class IDE:
     def __init__(self, target=None):
         try: self.conf = json.load(open(CONF))
         except (OSError, ValueError): self.conf = {}
-        self.folder = None; self.docs = []; self.words = []; self.git = {}
+        self.folder = None; self.docs = []; self.words = []; self.git = {}; self.lsp = lsp.Manager(self.on_diag)
         self.settings = GtkSource.SearchSettings(); self.settings.set_wrap_around(True)
-        self.w = window("Metallitor", 1400, 880, "applications-development"); self.w.disconnect_by_func(Gtk.main_quit); self.w.connect("delete-event", self.on_quit)
+        self.w = window("Metallitor (public beta)", 1400, 880, "applications-development"); self.w.disconnect_by_func(Gtk.main_quit); self.w.connect("delete-event", self.on_quit)
         css = Gtk.CssProvider(); css.load_from_data(b".ml-side { background: #1b1d21; } .ml-root { background: #22252a; } textview, textview text { background-color: #1e2024; } notebook header { background: #22252a; } .ml-side treeview { background: #1b1d21; } .ml-status { padding: 3px 10px; font-size: 12px; opacity: .85; } .ml-bar { padding: 4px 6px; } .ml-find entry { min-width: 220px; }")
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); root.get_style_context().add_class("ml-root"); self.w.add(root)
@@ -151,7 +288,7 @@ class IDE:
         ed.pack_start(self.find_bar(), False, False, 0)
         self.vpane.pack1(ed, True, False)
         # bottom: terminal and search results
-        self.bottom = Gtk.Notebook(); self.term = Vte.Terminal(); self.term.set_scrollback_lines(10000); self.term.set_font(Pango.FontDescription("Monospace 10"))
+        self.bottom = Gtk.Notebook(); self.term = Vte.Terminal() if Vte else RunPanel(); self.term.set_scrollback_lines(10000); self.term.set_font(Pango.FontDescription("Monospace 10"))
         self.term.connect("child-exited", lambda *_: GLib.timeout_add(300, lambda: (self.spawn_shell(), False)[1])); self.bottom.append_page(self.term, Gtk.Label(label="Terminal"))
         self.results = Gtk.ListStore(str, str, int, str); rv = Gtk.TreeView(model=self.results); rv.set_headers_visible(False); r = Gtk.CellRendererText(); r.set_property("ellipsize", Pango.EllipsizeMode.END)
         rv.append_column(Gtk.TreeViewColumn("", r, markup=0)); rv.connect("row-activated", lambda v, p, c: self.open_path(os.path.join(self.folder or "", self.results[p][1]), self.results[p][2]))
@@ -176,12 +313,13 @@ class IDE:
                              ("p", "<Control>", self.quick_open), ("f", "<Control>", self.show_find), ("h", "<Control>", lambda: self.show_find(replace=True)), ("f", "<Control><Shift>", self.find_in_project),
                              ("g", "<Control>", self.goto_line), ("slash", "<Control>", self.toggle_comment), ("F5", "", self.run), ("grave", "<Control>", lambda: self.term_btn.set_active(not self.term_btn.get_active())),
                              ("Escape", "", lambda: self.find_box.hide()), ("Page_Down", "<Control>", lambda: self.nb.next_page()), ("Page_Up", "<Control>", lambda: self.nb.prev_page()),
+                             ("F12", "", self.definition), ("F2", "", self.rename_symbol), ("i", "<Control><Shift>", self.format_doc), ("F8", "", self.next_problem),
                              ("plus", "<Control>", lambda: self.zoom(1)), ("equal", "<Control>", lambda: self.zoom(1)), ("minus", "<Control>", lambda: self.zoom(-1))):
             k, m = Gtk.accelerator_parse(mod + key); ag.connect(k, m, Gtk.AccelFlags.VISIBLE, lambda *_a, f=fn: (f(), True)[1])
     # ---- project
     def load_folder(self, folder):
         self.folder = os.path.abspath(folder); self.store.clear(); self.fill(None, self.folder); self.proj_lbl.set_markup(f"<b>{GLib.markup_escape_text(os.path.basename(self.folder))}</b>")
-        self.w.set_title(f"{os.path.basename(self.folder)} — Metallitor"); self.files_cache = None; self.refresh_git()
+        self.w.set_title(f"{os.path.basename(self.folder)} — Metallitor (public beta)"); self.files_cache = None; self.refresh_git()
         self.term.feed_child(f"cd {shlex.quote(self.folder)} && clear\n".encode())
     def fill(self, parent, path):
         try: names = sorted(os.listdir(path), key=lambda n: (not os.path.isdir(os.path.join(path, n)), n.lower()))
@@ -265,6 +403,7 @@ class IDE:
     def close(self, d):
         if not self.ask_save(d): return
         self.nb.remove_page(self.nb.page_num(d.page)); self.docs.remove(d)
+        if d.server: d.server.close(d.path)
         if not self.docs: self.nb.append_page(self.welcome, Gtk.Label(label="Start")); self.nb.set_show_tabs(False); self.welcome.show()
     def on_quit(self, *_):
         for d in list(self.docs):
@@ -273,10 +412,57 @@ class IDE:
         try:
             os.makedirs(os.path.dirname(CONF), exist_ok=True); json.dump({**self.conf, "folder": self.folder, "open": [d.path for d in self.docs if d.path]}, open(CONF, "w"))
         except OSError: pass
-        Gtk.main_quit(); return False
+        self.lsp.stop(); Gtk.main_quit(); return False
+    # ---- language servers
+    def on_diag(self, path, diags):
+        for d in self.docs:
+            if d.path and os.path.abspath(d.path) == path: d.show_diags(diags)
+        self.on_switch()
+    def _req(self, method, extra=None, cb=None):
+        d = self.cur()
+        if not d or not d.server:
+            miss = d and d.buf.get_language() and self.lsp.missing(d.buf.get_language().get_id())
+            return error(self.w, "No language server for this file", f"Install {miss} to turn this on." if miss else "This kind of file has no language server.")
+        d.flush(); it = d.buf.get_iter_at_mark(d.buf.get_insert()); params = d.server.at(d.path, it.get_line(), it.get_line_offset()); params.update(extra or {})
+        d.server.request(method, params, lambda r: cb(d, r))
+    def definition(self):
+        def got(d, r):
+            r = (r[0] if isinstance(r, list) and r else r) or None
+            if not r: return error(self.w, "No definition found")
+            u = r.get("uri") or r.get("targetUri"); rg = r.get("range") or r.get("targetSelectionRange"); nd = self.open_path(lsp.path_of(u), rg["start"]["line"] + 1)
+            if nd: it = nd.pos_iter(rg["start"]); nd.buf.place_cursor(it)
+        self._req("textDocument/definition", cb=got)
+    def rename_symbol(self):
+        new = ask(self.w, "Rename symbol", "New name:")
+        if not new: return
+        def got(d, r):
+            if not r: return error(self.w, "Couldn't rename that")
+            changes = r.get("changes") or {dc["textDocument"]["uri"]: dc["edits"] for dc in r.get("documentChanges", []) if "edits" in dc}
+            for u, edits in changes.items():
+                nd = self.open_path(lsp.path_of(u))
+                if nd: lsp.apply_edits(nd.buf, edits)
+        self._req("textDocument/rename", {"newName": new}, got)
+    def format_doc(self):
+        d = self.cur()
+        if d and d.buf.get_language() and d.buf.get_language().get_id() == "metal":   # Mercury Metal formats itself
+            from mercury import metal
+            new = metal.format_source(d.text())
+            if new != d.text():
+                ins = d.buf.get_iter_at_mark(d.buf.get_insert()).get_line(); d.buf.begin_user_action(); d.buf.set_text(new); d.buf.end_user_action(); self.goto(d, ins + 1)
+            return
+        if not d or not d.server: return self._req("textDocument/formatting")
+        d.flush(); d.server.request("textDocument/formatting", {"textDocument": {"uri": lsp.uri(d.path)}, "options": {"tabSize": d.view.get_tab_width(), "insertSpaces": d.view.get_insert_spaces_instead_of_tabs()}},
+                                    lambda r: r and lsp.apply_edits(d.buf, r))
+    def next_problem(self):
+        d = self.cur()
+        if not d or not d.diags: return
+        line = d.buf.get_iter_at_mark(d.buf.get_insert()).get_line(); ds = sorted(d.diags, key=lambda x: x["range"]["start"]["line"])
+        nxt = next((x for x in ds if x["range"]["start"]["line"] > line), ds[0]); self.goto(d, nxt["range"]["start"]["line"] + 1)
     def on_switch(self):
         d = self.cur(); self.status_pos(d)
-        lang = d.buf.get_language() if d else None; self.st_lang.set_text(lang.get_name() if lang else ("Plain text" if d else ""))
+        lang = d.buf.get_language() if d else None; e = sum(1 for x in d.diags if x.get("severity", 1) == 1) if d else 0; wn = len(d.diags) - e if d else 0
+        probs = (f"{e} error{'s' * (e != 1)}" if e else "") + (", " if e and wn else "") + (f"{wn} warning{'s' * (wn != 1)}" if wn else "")
+        self.st_lang.set_text((lang.get_name() if lang else ("Plain text" if d else "")) + (f"  ·  {probs}" if probs else ""))
     def status_pos(self, d):
         if d is None or d is not self.cur(): self.st_pos.set_text("") if d is None else None; return
         it = d.buf.get_iter_at_mark(d.buf.get_insert()); self.st_pos.set_text(f"Line {it.get_line() + 1}, Column {it.get_line_offset() + 1}")
@@ -382,6 +568,7 @@ class IDE:
         e.connect("search-changed", upd); e.connect("activate", pick); e.connect("key-press-event", key); v.connect("row-activated", pick); upd(); dlg.show_all(); e.grab_focus()
     # ---- run, terminal, git
     def spawn_shell(self):
+        if Vte is None: self.term.cwd = self.folder or os.path.expanduser("~"); return
         self.term.spawn_async(Vte.PtyFlags.DEFAULT, self.folder or os.path.expanduser("~"), [os.environ.get("SHELL", "/bin/bash")], None, GLib.SpawnFlags.DEFAULT, None, None, -1, None, None, None)
     def show_bottom(self, on):
         if on: self.bottom.set_no_show_all(False); self.bottom.show_all(); self.vpane.set_position(max(self.vpane.get_allocated_height() - 260, 200)); self.term.grab_focus() if self.bottom.get_current_page() == 0 else None
@@ -433,10 +620,12 @@ def _selftest():
     assert fuzzy("mpy", ["src/main.py", "README.md", "map.yaml"])[0] in ("src/main.py", "map.yaml")
     assert fuzzy("readme", ["a/b.c", "README.md"]) == ["README.md"]
     with tempfile.TemporaryDirectory() as t:
-        assert run_command(t, os.path.join(t, "x.py")).startswith("python3 ")
+        assert run_command(t, os.path.join(t, "x.py")).startswith(("python3 ", "python "))
         open(os.path.join(t, "Cargo.toml"), "w").close(); assert run_command(t, None) == "cargo run"
         os.makedirs(os.path.join(t, "node_modules/x")); open(os.path.join(t, "node_modules/x/y.js"), "w").close(); open(os.path.join(t, "a.c"), "w").close()
         assert project_files(t) == ["Cargo.toml", "a.c"], project_files(t)
+    assert split_chain("cd '/a b' && clear && make run 2>/dev/null || make") == [("", ["cd", "/a b"]), ("&&", ["clear"]), ("&&", ["make", "run"]), ("||", ["make"])]
+    assert split_chain("python3 'C:\\Users\\x y\\a.py'") == [("", ["python3", "C:\\Users\\x y\\a.py"])]
     for k, files in TEMPLATES.items():
         for body in files.values(): assert "{name}" not in fill(body, "N", "n") and "{slug}" not in fill(body, "N", "n")
     print("selftest ok")

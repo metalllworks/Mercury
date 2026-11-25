@@ -348,7 +348,7 @@ class S:
         from trident import memstat as MS
         ex = Gtk.Switch(); ex.set_active(out("systemctl is-enabled mercury-excursion 2>/dev/null") == "enabled")
         ex.connect("state-set", lambda _s, v: (root(["systemctl", "enable" if v else "disable", "--now", "mercury-excursion"], self.w, done=lambda r: self.reload("storage")), False)[1])
-        row(b, {"home": "Excursion: compressed memory. Home keeps up to your RAM's size again in a quarter of it (lz4)", "pro": "Excursion: compressed memory. Pro keeps up to 2x your RAM in half of it (zstd)", "ultimate": "Excursion: compressed memory. Ultimate keeps up to 3x your RAM in 60% of it (zstd)"}[LIC.tier()], ex)
+        row(b, f"Excursion: \u00d7{LIC.PERKS[LIC.tier()]['excursion']} your RAM. Compressed in RAM first, then an overflow file on this drive (never more than half the free space)", ex)
         b.pack_start(Gtk.Label(label="\n".join(MS.summary()), xalign=0), False, False, 0)
         self._cleanup(b)
         import psutil
@@ -420,7 +420,7 @@ class S:
         b = page_box("Updates", "A restore point is made first. Hermes is pinned, so an update can't replace the kernel."); v = Gtk.TextView(); v.set_editable(False); v.set_monospace(True); sc = scrolled(v); sc.set_size_request(-1, 400); h = Gtk.Box(spacing=6); b.pack_start(h, False, False, 0); b.pack_start(sc, False, False, 0)
         def chk(): v.get_buffer().set_text("Checking…"); root("/usr/lib/mercury/cinnabar-update check 2>&1; apt-get update -qq; apt list --upgradable 2>/dev/null | tail -n +2", self.w, done=lambda r: v.get_buffer().set_text(r.stdout.strip() or "Everything is up to date."))
         def go(): v.get_buffer().set_text("Installing. Keep the computer on…"); root(["mercury", "-c", "update system"], self.w, done=lambda r: v.get_buffer().set_text(r.stdout[-5000:]))
-        h.pack_start(btn("Check for updates", chk), False, False, 0); h.pack_start(btn("Install updates", go), False, False, 0); return b
+        h.pack_start(btn("Check for updates", chk), False, False, 0); h.pack_start(btn("Install updates", go), False, False, 0); GLib.idle_add(lambda: (go() if os.environ.pop("MERCURY_UPDATE_NOW", "") else chk(), False)[1]); return b
     def assistant(self):
         """Mercury Assistant's personality and voice (also picked in setup). The voice is Piper, offline on this computer."""
         from trident import voice as V

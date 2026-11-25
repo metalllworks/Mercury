@@ -1,9 +1,9 @@
 [Unit]
-Description=Check Cinnabar for a newer Mercury every day
+Description=Check for Mercury, system and app updates every 6 hours
 
 [Timer]
-OnBootSec=10min
-OnUnitActiveSec=1d
+OnBootSec=5min
+OnUnitActiveSec=6h
 Persistent=true
 
 [Install]

@@ -20,12 +20,16 @@ fam = "pro" if "Pros" in ed or "MORE Pro" in ed else "cs" if " CS" in ed else "e
 pk = list(dict.fromkeys(sets.get("tier", {}).get(tier, []) + sets.get("family", {}).get(fam, [])))
 # Apps that were on the old system (setup's "Your files" > Apps), each from its own real source.
 sys.path.insert(0, "/usr/lib/python3/dist-packages"); from mercury.mpm import FRIENDLY
-try: moved = [FRIENDLY[k] for k in json.load(open("/var/lib/mercury/transfer-apps.json"))["apps"] if k in FRIENDLY]
+try: moved = [FRIENDLY[k] if k in FRIENDLY else ("flatpak", k) for k in json.load(open("/var/lib/mercury/transfer-apps.json"))["apps"] if k in FRIENDLY or re.fullmatch(r"[A-Za-z][\w-]*(\.[A-Za-z0-9_-]+){2,}", k)]
 except (OSError, ValueError, KeyError, TypeError): moved = []
 pk += [w for how, w in moved if how == "apt" and w not in pk]
 fp = list(dict.fromkeys(w for how, w in moved if how == "flatpak")); debs = list(dict.fromkeys(w for how, w in moved if how == "url-deb"))
 p(2, "Adding the Flathub app catalog"); subprocess.run(["flatpak", "remote-add", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"], capture_output=True, timeout=120)
 A = ["-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"]   # wait for a busy package lock, never stop on a question
+if fam == "edu":   # Education editions: no games, before anything is installed
+    subprocess.run(["flatpak", "update", "--appstream", "--system"], capture_output=True, timeout=300); subprocess.run(["/usr/lib/mercury/edu-lock", "flatpak"], capture_output=True, timeout=120)
+    moved = [(how, w) for how, w in moved if subprocess.run(["/usr/lib/mercury/edu-lock", "check", w.rsplit("/", 1)[-1].removesuffix(".deb").split("_")[0]], capture_output=True).returncode == 0]
+    fp = [w for how, w in moved if how == "flatpak"]; debs = [w for how, w in moved if how == "url-deb"]
 p(8, "Refreshing the software list"); subprocess.run(["apt-get", *A, "update", "-qq"], capture_output=True, timeout=600)
 if pk:
     p(12, "Installing: " + ", ".join(pk[:6]) + ("..." if len(pk) > 6 else "")); rfd, wfd = os.pipe(); env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")

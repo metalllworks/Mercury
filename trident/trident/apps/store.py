@@ -5,7 +5,7 @@ import json, os, re, shlex, subprocess, sys, threading
 from trident.apps.base import *
 from mercury.mpm import fmt_of
 from trident import aquatica as AQ
-CURATED = [("Firefox", "firefox", "Web browser"), ("Sober", "sober", "Plays Roblox, from Flathub"), ("Steam", "steam", "Downloads Valve's genuine .deb"), ("VLC", "vlc", "Plays almost anything"), ("GIMP", "gimp", "Image editor"), ("LibreOffice", "libreoffice", "Office suite"), ("OBS Studio", "obs", "Recording and streaming"), ("Discord", "discord", "Chat, from Flathub"), ("Spotify", "spotify", "Music, from Flathub"), ("Wine", "wine", "Runs Windows apps"), ("Heroic", "heroic", "Epic Games and GOG games"), ("Lutris", "lutris", "Every game launcher in one place"),
+CURATED = [("Firefox", "firefox", "Web browser"), ("Roblox", "sober", "Play Roblox on Mercury"), ("Steam", "steam", "Downloads Valve's genuine .deb"), ("VLC", "vlc", "Plays almost anything"), ("GIMP", "gimp", "Image editor"), ("LibreOffice", "libreoffice", "Office suite"), ("OBS Studio", "obs", "Recording and streaming"), ("Discord", "discord", "Chat, from Flathub"), ("Spotify", "spotify", "Music, from Flathub"), ("Wine", "wine", "Runs Windows apps"), ("Heroic", "heroic", "Epic Games and GOG games"), ("Lutris", "lutris", "Every game launcher in one place"),
            ("Bottles", "bottles", "Windows apps in tidy bottles"), ("ProtonUp-Qt", "protonup", "Newer Proton for Steam"), ("Prism Launcher", "minecraft", "Minecraft"), ("RetroArch", "retroarch", "Retro consoles"),
            ("GameMode", "gamemode", "More speed while you play"), ("MangoHud", "mangohud", "FPS and temperatures in games"), ("Chrome", "google chrome", "Google's browser, from Flathub"),
            ("Thunderbird", "thunderbird", "Email"), ("Telegram", "telegram", "Chat, from Flathub"), ("Zoom", "zoom", "Video calls, from Flathub"), ("VS Code", "vscode", "Code editor, from Flathub"),
@@ -37,7 +37,7 @@ class App:
             b.connect("clicked", lambda _b, k=key: self.go(k)); side.pack_start(b, False, False, 0); self.navb[key] = b
         games = [c for c in CURATED if c[1] in self.GAMES]; apps = [c for c in CURATED if c[1] not in self.GAMES]
         self.st.add_named(self.shelf("Discover", [("Editor's pick", "Steam", "Your games, on Mercury.", "steam"), ("Made for the web", "Firefox", "Fast, private browsing.", "firefox")], [("Play", games[:6]), ("Work & Create", apps[:9])]), "discover")
-        self.st.add_named(self.shelf("Play", [("Play Roblox", "Sober", "Roblox, running on Mercury.", "sober"), ("Every store in one place", "Heroic", "Epic, GOG and Amazon games.", "heroic")], [("Games and game tools", games)]), "play")
+        self.st.add_named(self.shelf("Play", [("Play now", "Roblox", "Runs natively on Mercury. No emulator.", "sober"), ("Every store in one place", "Heroic", "Epic, GOG and Amazon games.", "heroic")], [("Games and game tools", games)]), "play")
         self.st.add_named(self.shelf("Work & Create", [("Make something", "Blender", "3D, animation and video.", "blender"), ("Get it written", "LibreOffice", "Documents, sheets and slides.", "libreoffice")], [("Apps", apps)]), "work")
         self.st.add_named(self.results_page(), "results"); self.st.add_named(self.installed(), "installed"); self.st.add_named(self.updates(), "updates"); self.st.add_named(self.files(), "file")
         def typed(e):
