@@ -6,7 +6,7 @@ boot order is left exactly as it was), and after a restart Mercury Setup finishe
 Safety: the drive holding the running system is never offered; you type ERASE to confirm; the drive is re-checked
 right before writing; everything written is read back and compared. UDisks2 and polkit handle permissions, so this
 also works from the Flatpak (host commands go through flatpak-spawn)."""
-import glob, os, re, subprocess, sys, threading
+import glob, hashlib, os, re, subprocess, sys, threading, urllib.request
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gio, GLib, Gtk, Pango
@@ -87,6 +87,33 @@ def find_iso():
         if c: return c[-1]
     return None
 
+# GitHub takes files up to 2 GiB, so the image is published in two parts next to its SHA-256.
+IMAGE = "mercury-1-trident-amd64.iso"; IMAGE_URL = "https://github.com/MercProjects/Mercury/releases/download/v1.0-beta/" + IMAGE
+def download_iso(folder, progress):
+    """Downloads both parts into one file in folder, checks it against the published SHA-256, and returns its path.
+    progress(done, total) is called as it goes. A failed or mismatched download is deleted."""
+    get = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mercury-Setup"}), timeout=60)
+    want = get(IMAGE_URL + ".sha256").read().decode().split()[0].lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", want): raise RuntimeError("The published checksum couldn't be read. Nothing was downloaded.")
+    os.makedirs(folder, exist_ok=True); out = os.path.join(folder, IMAGE); tmp = out + ".download"; h = hashlib.sha256(); done = 0
+    sizes = []
+    for i in (1, 2):
+        with get(f"{IMAGE_URL}.part{i}") as r: sizes.append(int(r.headers.get("Content-Length") or 0))
+    total = sum(sizes)
+    try:
+        with open(tmp, "wb") as f:
+            for i, size in zip((1, 2), sizes):
+                # each part is opened when its turn comes: an idle connection is dropped while the other part downloads
+                with get(f"{IMAGE_URL}.part{i}") as r:
+                    start = done
+                    while b := r.read(BLOCK):
+                        f.write(b); h.update(b); done += len(b); progress(done, total)
+                if done - start != size: raise RuntimeError(f"Part {i} of the download was cut short. Try again.")
+        if h.hexdigest() != want: raise RuntimeError("The download doesn't match Mercury's published checksum, so it was deleted. Try again.")
+        os.replace(tmp, out); return out
+    finally:
+        if os.path.exists(tmp): os.remove(tmp)
+
 CSS = b"""
 window { background-color: #111317; color: #f2f3f5; }
 .title { font-size: 26px; font-weight: bold; } .dim { color: #a9adb7; }
@@ -129,7 +156,9 @@ class App(Gtk.Window):
         self.show("welcome")
     def page_drive(self, mode):
         self.mode = mode; v = self.page("drive", "Choose a drive" if mode == "install" else "Choose a USB drive", "Mercury erases the drive you choose. The drive this system is running from is never offered." if mode == "install" else "Everything on it will be erased.")
-        iso_row = Gtk.Box(spacing=10); iso_row.pack_start(Gtk.Label(label="Mercury image"), False, False, 0); self.iso = Gtk.FileChooserButton(title="Choose the Mercury ISO"); f = Gtk.FileFilter(); f.set_name("ISO images"); f.add_pattern("*.iso"); self.iso.add_filter(f); p = find_iso(); p and self.iso.set_filename(p); iso_row.pack_start(self.iso, True, True, 0); v.pack_start(iso_row, False, False, 0)
+        iso_row = Gtk.Box(spacing=10); iso_row.pack_start(Gtk.Label(label="Mercury image"), False, False, 0); self.iso = Gtk.FileChooserButton(title="Choose the Mercury ISO"); f = Gtk.FileFilter(); f.set_name("ISO images"); f.add_pattern("*.iso"); self.iso.add_filter(f); p = find_iso(); p and self.iso.set_filename(p); iso_row.pack_start(self.iso, True, True, 0)
+        dl = Gtk.Button(label="Download it" if not p else "Download again"); dl.set_tooltip_text("Downloads the Mercury image (about 4 GB) into Downloads and checks it"); dl.connect("clicked", lambda *_: self.page_download()); iso_row.pack_start(dl, False, False, 0); v.pack_start(iso_row, False, False, 0)
+        if not p: hint = Gtk.Label(label="No Mercury image was found on this computer. Press Download it, or choose one you already have.", xalign=0, wrap=True); hint.get_style_context().add_class("dim"); v.pack_start(hint, False, False, 0)
         grid = Gtk.FlowBox(); grid.set_selection_mode(Gtk.SelectionMode.NONE); grid.set_min_children_per_line(2); grid.set_max_children_per_line(3); grid.set_row_spacing(10); grid.set_column_spacing(10); v.pack_start(grid, False, False, 0)
         msg = Gtk.Label(xalign=0, wrap=True); msg.get_style_context().add_class("dim"); v.pack_start(msg, False, False, 0)
         if not self.ud: msg.set_text(f"Drives can't be listed: {self.udisks_error}")
@@ -143,6 +172,17 @@ class App(Gtk.Window):
             if not [d for d in ds if not d["refuse"]]: msg.set_text("No drive can be used. " + ("Plug in a USB drive and go back and forth to refresh." if mode == "usb" else "Mercury needs a separate drive of at least 20 GB; this system's own drive is never erased."))
         row = Gtk.Box(spacing=10); back = Gtk.Button(label="Back"); back.connect("clicked", lambda *_: self.show("welcome")); nxt = Gtk.Button(label="Continue"); nxt.get_style_context().add_class("go"); nxt.set_sensitive(False); nxt.connect("clicked", lambda *_: self.page_confirm())
         row.pack_end(nxt, False, False, 0); row.pack_end(back, False, False, 0); v.pack_end(row, False, False, 0); self.drive = None; self.show("drive")
+    def page_download(self):
+        v = self.page("download", "Downloading Mercury", "About 4 GB from GitHub. It's checked against Mercury's published checksum before it's used.")
+        self.bar = Gtk.ProgressBar(); v.pack_start(self.bar, False, False, 10); self.status = Gtk.Label(xalign=0, wrap=True); v.pack_start(self.status, False, False, 0); self.show("download")
+        folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or os.path.expanduser("~/Downloads")
+        def work():
+            try:
+                path = download_iso(folder, lambda d, t: self.ui(d / t if t else None, f"{human(d)} of {human(t)}" if t else human(d)))
+                GLib.idle_add(lambda: (self.page_drive(self.mode), self.iso.set_filename(path), False)[-1])
+            except (OSError, RuntimeError, ValueError) as e:
+                msg = str(getattr(e, "reason", "") or e); GLib.idle_add(lambda: self.error(f"The download didn't finish: {msg}"))
+        threading.Thread(target=work, daemon=True).start()
     def page_confirm(self):
         d = self.drive; iso = self.iso.get_filename()
         if not iso: return

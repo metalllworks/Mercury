@@ -93,7 +93,7 @@ OS
 echo 'Mercury 1 Trident (Public Beta 1.1)  \n  \l' > "$R/etc/issue"; printf '\nWelcome to Mercury 1 Trident (Public Beta 1.1) on Hermes.\nType apps for the app menu, help for commands.\n\n' > "$R/etc/motd"; rm -f "$R/etc/update-motd.d/10-uname";
 # Leftovers Mercury doesn't use (xfwm4's own settings, XTerm, picom) stay installed as fallbacks but out of menus
 for d in xfce-wm-settings xfce-wmtweaks-settings xfce-workspaces-settings xterm uxterm debian-xterm debian-uxterm picom display-im7.q16 htop; do f="$R/usr/share/applications/$d.desktop"; [ -f "$f" ] && { grep -q '^NoDisplay=true' "$f" || printf 'NoDisplay=true\n' >> "$f"; }; done; echo mercury > "$R/etc/hostname"; printf '127.0.0.1 localhost\n127.0.1.1 mercury\n::1 localhost\n' > "$R/etc/hosts"
-echo live > "$R/etc/mercury/state"; touch "$R/etc/mercury/live"; echo "Mercury 1 Home" > "$R/etc/mercury/edition"; echo 1.2 > "$R/etc/mercury/version"
+echo live > "$R/etc/mercury/state"; touch "$R/etc/mercury/live"; echo "Mercury 1 Home" > "$R/etc/mercury/edition"; echo 1.3 > "$R/etc/mercury/version"
 sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' "$R/etc/locale.gen"; $C locale-gen >/dev/null; echo 'LANG=en_US.UTF-8' > "$R/etc/default/locale"
 # Hermes is the kernel. Installed from the packages built from this repo's source.
 if [ -n "$X86" ]; then $C dpkg --add-architecture i386 2>/dev/null || true
@@ -133,6 +133,7 @@ $C apt-get clean
 # ...and Mercury Assistant's smallest model, so it answers offline from the first boot.
 mkdir -p "$R/usr/share/mercury/models"; M="$R/usr/share/mercury/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
 [ -s "$M" ] || curl -fL --retry 3 -o "$M.part" https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf && { [ -s "$M" ] || mv "$M.part" "$M"; } || echo "WARN: assistant model not bundled"
+$C apt-get clean   # downloaded .debs (about 850 MB) have no use on the installed system
 rm -f "$R/etc/machine-id" "$R/var/lib/dbus/machine-id"; touch "$R/etc/machine-id"; rm -rf "$R"/var/log/*.log "$R"/var/cache/apt/*.bin; rm -f "$R/etc/resolv.conf"; ln -sf /run/NetworkManager/resolv.conf "$R/etc/resolv.conf"
 echo OVERLAY_OK; du -xsh "$R" | cut -f1
 # Security: the overlay is copied from a checkout owned by whoever built it (uid 1000), and the first account made on an

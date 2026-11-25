@@ -8,7 +8,7 @@ cp "$REPO"/setup-media/README.txt "$REPO"/setup-media/autorun.inf "$OUT/"
 python3 -I -c "from PIL import Image; Image.open('$REPO/assets/generated/mercury-256.png').save('$B/mercury.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
 printf '1 ICON "%s"\n1 24 "%s"\n' "$B/mercury.ico" "$REPO/setup-media/windows/mercury-setup.manifest" > "$B/res.rc"
 x86_64-w64-mingw32-windres "$B/res.rc" -O coff -o "$B/res.o"
-x86_64-w64-mingw32-gcc -O2 -municode -mwindows -static -Wall -Wno-format -o "$OUT/Mercury Setup.exe" "$REPO/setup-media/windows/mercury-setup.c" "$B/res.o" -I"$REPO/setup-media/windows" -lcomctl32 -lcomdlg32 -lgdi32 -lole32 -lvirtdisk
+x86_64-w64-mingw32-gcc -O2 -municode -mwindows -static -Wall -Wno-format -o "$OUT/Mercury Setup.exe" "$REPO/setup-media/windows/mercury-setup.c" "$B/res.o" -I"$REPO/setup-media/windows" -lcomctl32 -lcomdlg32 -lgdi32 -lole32 -lvirtdisk -lwinhttp -lbcrypt
 x86_64-w64-mingw32-strip "$OUT/Mercury Setup.exe"; ls -la "$OUT/Mercury Setup.exe" | cut -c24-
 # macOS app bundle (makes a Mercury USB from a Mac), plus a zip of it that keeps the executable bit.
 cp -r "$REPO/setup-media/macos/Mercury Setup.app" "$OUT/"; mkdir -p "$OUT/Mercury Setup.app/Contents/Resources"; chmod 755 "$OUT/Mercury Setup.app/Contents/MacOS/mercury-setup"

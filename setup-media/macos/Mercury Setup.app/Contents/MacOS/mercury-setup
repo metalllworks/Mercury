@@ -14,8 +14,21 @@ else
   dev=$(df "$HERE" 2>/dev/null | awk 'NR==2{print $1}' | sed -E 's|/dev/(disk[0-9]+).*|\1|')
   if [ -n "$dev" ] && diskutil info "$dev" 2>/dev/null | grep -q "Disk Image"; then SRC=/dev/r$dev; SIZE=$(bytes "$dev"); fi
 fi
+# None found: download it. GitHub takes files up to 2 GiB, so the image is two parts beside its SHA-256; they're joined and checked here.
+U=https://github.com/MercProjects/Mercury/releases/download/v1.0-beta/mercury-1-trident-amd64.iso
 if [ -z "$SRC" ]; then
-  SRC=$(osascript -e 'POSIX path of (choose file with prompt "Choose the Mercury ISO" of type {"iso", "public.iso-image"})' 2>/dev/null) || exit 0; SIZE=$(stat -f %z "$SRC")
+  a=$(osascript -e "button returned of (display dialog \"No Mercury image was found next to Mercury Setup.\n\nDownload it now (about 4 GB, checked before it's used), or choose one you already have.\" with title \"$T\" buttons {\"Cancel\", \"Choose…\", \"Download\"} default button \"Download\" with icon note)" 2>/dev/null) || exit 0
+  if [ "$a" = "Download" ]; then
+    OUT="$HOME/Downloads/mercury-1-trident-amd64.iso"; mkdir -p "$HOME/Downloads"
+    want=$(curl -fsSL "$U.sha256" | awk '{print $1}')
+    [ ${#want} -eq 64 ] || { dlg "Mercury's download page couldn't be reached. Check the internet connection." stop; exit 1; }
+    osascript -e "display notification \"Downloading Mercury (about 4 GB). Mercury Setup continues when it's done.\" with title \"$T\"" 2>/dev/null
+    if { curl -fsSL "$U.part1" && curl -fsSL "$U.part2"; } > "$OUT.download" && [ "$(shasum -a 256 "$OUT.download" | awk '{print $1}')" = "$want" ]; then mv -f "$OUT.download" "$OUT"; SRC=$OUT
+    else rm -f "$OUT.download"; dlg "The download didn't finish, or didn't match Mercury's published checksum, so it was deleted. Try again." stop; exit 1; fi
+  else
+    SRC=$(osascript -e 'POSIX path of (choose file with prompt "Choose the Mercury ISO" of type {"iso", "public.iso-image"})' 2>/dev/null) || exit 0
+  fi
+  SIZE=$(stat -f %z "$SRC")
 fi
 [ -n "$SIZE" ] && [ "$SIZE" -gt 0 ] || { dlg "The Mercury image couldn't be read." stop; exit 1; }
 [ "$(ask "Mercury Setup makes a Mercury USB drive from this Mac.\n\nStart any PC from that drive to install Mercury there. Your Mac's own drives aren't touched." "Continue")" = "Continue" ] || exit 0

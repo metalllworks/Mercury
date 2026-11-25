@@ -18,14 +18,18 @@
 #include <winioctl.h>
 #include <shellapi.h>
 #include <virtdisk.h>
+#include <winhttp.h>
+#include <bcrypt.h>
 #include <stdio.h>
 #include <wchar.h>
 #include "loadopt.h"
 #define BLOCK (1024 * 1024)
 #define MIN_INSTALL 20000000000ULL
-enum { ID_INSTALL = 101, ID_USB, ID_ISO, ID_BROWSE, ID_DRIVE, ID_REFRESH, ID_CONFIRM, ID_BACK, ID_GO, ID_PROG, ID_RESTART, ID_LATER };
+enum { ID_INSTALL = 101, ID_USB, ID_ISO, ID_BROWSE, ID_DOWNLOAD, ID_DRIVE, ID_REFRESH, ID_CONFIRM, ID_BACK, ID_GO, ID_PROG, ID_RESTART, ID_LATER };
 #define WM_PROG (WM_APP + 1)
 #define WM_DONE (WM_APP + 2)
+#define WM_DLPROG (WM_APP + 3)
+#define WM_DLDONE (WM_APP + 4)
 static const wchar_t *GV = L"{8BE4DF61-93CA-11D2-AA0D-00E098032B8C}", *MV = L"{6d657263-7572-7931-7472-6964656e7401}";
 struct drive { int num; ULONGLONG size; wchar_t name[200]; const wchar_t *refuse; };
 static struct drive drives[32]; static int ndrives, mode_install, page, uefi, secureboot; static unsigned ram_mb = 4096; static volatile int busy;
@@ -111,6 +115,51 @@ static void find_iso(void) {
 	}
 	wchar_t pat[MAX_PATH]; wcscpy(pat, me); wchar_t *s = wcsrchr(pat, L'\\'); if (s) wcscpy(s + 1, L"mercury*.iso"); WIN32_FIND_DATAW fd; HANDLE f = FindFirstFileW(pat, &fd); if (f != INVALID_HANDLE_VALUE) { if (s) wcscpy(s + 1, fd.cFileName); SetWindowTextW(hIso, pat); FindClose(f); }
 }
+/* Download: GitHub takes files up to 2 GiB, so the image is published as .part1 and .part2 beside its .sha256.
+ * Both parts go into one .iso next to this program (or in Downloads), hashed as they arrive; a mismatch deletes it. */
+#define IMG_PATH L"/MercProjects/Mercury/releases/download/v1.0-beta/mercury-1-trident-amd64.iso"
+static wchar_t dl_out[MAX_PATH];
+static HINTERNET dl_get(HINTERNET s, HINTERNET *conn, const wchar_t *path, ULONGLONG *len) {
+	*conn = WinHttpConnect(s, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0); if (!*conn) return NULL;
+	HINTERNET r = WinHttpOpenRequest(*conn, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE); DWORD st = 0, n = sizeof st; wchar_t cl[32];
+	if (!r || !WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) || !WinHttpReceiveResponse(r, NULL)
+		|| !WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &st, &n, NULL) || st != 200) { if (r) WinHttpCloseHandle(r); return NULL; }
+	n = sizeof cl; *len = WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, NULL, cl, &n, NULL) ? _wcstoui64(cl, NULL, 10) : 0; return r;
+}
+static DWORD WINAPI downloader(LPVOID _) {
+	const wchar_t *err = NULL; static wchar_t ebuf[300]; wchar_t tmp[MAX_PATH], path[300]; HINTERNET s = NULL, c[3] = {0}, r[3] = {0}; HANDLE f = INVALID_HANDLE_VALUE;
+	BCRYPT_ALG_HANDLE alg = NULL; BCRYPT_HASH_HANDLE hh = NULL; BYTE dig[32], *buf = NULL; char want[65] = ""; ULONGLONG len[3] = {0}, total, done = 0; DWORD n;
+	s = WinHttpOpen(L"Mercury-Setup", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0); if (!s) { err = L"Windows couldn't start a download."; goto out; }
+	if (!(r[0] = dl_get(s, &c[0], IMG_PATH L".sha256", &len[0]))) { err = L"Mercury's download page couldn't be reached. Check the internet connection."; goto out; }
+	if (!WinHttpReadData(r[0], want, 64, &n) || n != 64) { err = L"The published checksum couldn't be read. Nothing was downloaded."; goto out; } want[64] = 0;
+	for (int i = 1; i <= 2; i++) { swprintf(path, 300, IMG_PATH L".part%d", i); if (!(r[i] = dl_get(s, &c[i], path, &len[i])) || !len[i]) { swprintf(ebuf, 300, L"Part %d of the image couldn't be downloaded.", i); err = ebuf; goto out; } }
+	total = len[1] + len[2];
+	{ ULARGE_INTEGER fr; wchar_t dir[MAX_PATH]; wcscpy(dir, dl_out); *wcsrchr(dir, L'\\') = 0; if (GetDiskFreeSpaceExW(dir, &fr, NULL, NULL) && fr.QuadPart < total + 100000000ULL) { err = L"There isn't enough free space for the 4 GB image next to Mercury Setup. Free some space and try again."; goto out; } }
+	swprintf(tmp, MAX_PATH, L"%ls.download", dl_out); f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+	if (f == INVALID_HANDLE_VALUE) { err = L"The image couldn't be saved next to Mercury Setup. Move Mercury Setup to your Downloads folder and try again."; goto out; }
+	if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) || BCryptCreateHash(alg, &hh, NULL, 0, NULL, 0, 0) || !(buf = VirtualAlloc(NULL, BLOCK, MEM_COMMIT, PAGE_READWRITE))) { err = L"Windows couldn't check the download."; goto out; }
+	for (int i = 1; i <= 2; i++) { ULONGLONG start = done, l;
+		/* reopened when its turn comes: an idle connection is dropped while the other part downloads */
+		WinHttpCloseHandle(r[i]); WinHttpCloseHandle(c[i]); r[i] = c[i] = NULL; swprintf(path, 300, IMG_PATH L".part%d", i);
+		if (!(r[i] = dl_get(s, &c[i], path, &l)) || l != len[i]) { err = L"The download was interrupted. Try again."; goto out; }
+		for (;;) { DWORD got = 0, wr; if (!WinHttpReadData(r[i], buf, BLOCK, &got)) { err = L"The download was interrupted. Try again."; goto out; } if (!got) break;
+		if (!WriteFile(f, buf, got, &wr, NULL) || wr != got) { err = L"Saving the download failed. The drive may be full."; goto out; } BCryptHashData(hh, buf, got, 0); done += got; PostMessageW(hwnd, WM_DLPROG, (WPARAM)(done * 1000 / total), (LPARAM)(done >> 20)); }
+		if (done - start != len[i]) { err = L"The download was cut short. Try again."; goto out; } }
+	if (done != total) { err = L"The download was cut short. Try again."; goto out; }
+	BCryptFinishHash(hh, dig, 32, 0); { char hex[65]; for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", dig[i]); if (_stricmp(hex, want)) { err = L"The download doesn't match Mercury's published checksum, so it was deleted. Try again."; goto out; } }
+	CloseHandle(f); f = INVALID_HANDLE_VALUE; if (!MoveFileExW(tmp, dl_out, MOVEFILE_REPLACE_EXISTING)) err = L"The finished image couldn't be renamed.";
+out:
+	if (f != INVALID_HANDLE_VALUE) CloseHandle(f); if (err) DeleteFileW(tmp); if (buf) VirtualFree(buf, 0, MEM_RELEASE); if (hh) BCryptDestroyHash(hh); if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+	for (int i = 0; i < 3; i++) { if (r[i]) WinHttpCloseHandle(r[i]); if (c[i]) WinHttpCloseHandle(c[i]); } if (s) WinHttpCloseHandle(s);
+	PostMessageW(hwnd, WM_DLDONE, 0, (LPARAM)err); return 0;
+}
+static void download(void) {
+	if (busy) return; wchar_t me[MAX_PATH]; GetModuleFileNameW(NULL, me, MAX_PATH); wchar_t *sl = wcsrchr(me, L'\\'); if (sl) sl[1] = 0;
+	/* next to this program, unless that's a read-only place such as a mounted disc */
+	wchar_t root[4] = {me[0], L':', L'\\', 0}; if (GetDriveTypeW(root) == DRIVE_CDROM || !sl) { DWORD n = GetEnvironmentVariableW(L"USERPROFILE", me, MAX_PATH - 40); if (!n) return; wcscat(me, L"\\Downloads\\"); }
+	swprintf(dl_out, MAX_PATH, L"%lsmercury-1-trident-amd64.iso", me);
+	busy = 1; ShowWindow(hProg, SW_SHOW); SendMessageW(hProg, PBM_SETPOS, 0, 0); status(L"Connecting to GitHub\x2026"); update(); CreateThread(NULL, 0, downloader, NULL, 0, NULL);
+}
 static void browse(void) { wchar_t f[MAX_PATH] = L""; OPENFILENAMEW o = {sizeof o}; o.hwndOwner = hwnd; o.lpstrFilter = L"ISO images\0*.iso\0All files\0*.*\0"; o.lpstrFile = f; o.nMaxFile = MAX_PATH; o.Flags = OFN_FILEMUSTEXIST; if (GetOpenFileNameW(&o)) { SetWindowTextW(hIso, f); refresh(); update(); } }
 
 static wchar_t job_iso[MAX_PATH]; static struct drive job_drive; static int job_install;
@@ -177,7 +226,8 @@ static void show(int pg) {
 	if (pg == 0) { SetWindowTextW(hTitle, L"Mercury Setup (Public Beta)"); SetWindowTextW(hSub, L"Install Mercury 1 \"Trident\" on a drive in this PC, or make a Mercury USB drive."); }
 	if (pg == 1) { SetWindowTextW(hTitle, mode_install ? L"Where should Mercury go?" : L"Which USB drive?");
 		SetWindowTextW(hSub, mode_install ? L"Choose a drive of its own for Mercury. Windows and the drive Windows starts from aren't listed as usable, and stay exactly as they are." : L"The USB drive becomes a Mercury install drive you can start any PC from.");
-		SetWindowTextW(hGo, mode_install ? L"Install" : L"Make USB"); refresh(); update(); }
+		SetWindowTextW(hGo, mode_install ? L"Install" : L"Make USB"); refresh(); update();
+		{ wchar_t iso[8]; GetWindowTextW(hIso, iso, 8); if (!iso[0] && !busy) status(L"No Mercury image was found next to Mercury Setup. Press Download to get it (about 4 GB, checked before use), or Browse to one you have."); } }
 }
 static void start(void) {
 	int i = (int)SendMessageW(hDrive, CB_GETCURSEL, 0, 0); if (i < 0 || busy || drives[i].refuse) return; job_drive = drives[i]; job_install = mode_install; GetWindowTextW(hIso, job_iso, MAX_PATH);
@@ -197,7 +247,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) { switch (m) {
 		else if (!uefi) { EnableWindow(bi, FALSE); SetWindowTextW(hNote, L"This PC starts in legacy BIOS mode, so it can't be told to start Mercury Setup. Make a USB drive and start from it instead."); }
 		else if (secureboot) SetWindowTextW(hNote, L"Secure Boot is on. Mercury Setup can't start until it's turned off in this PC's firmware settings (UEFI setup).");
 		else SetWindowTextW(hNote, L"Minimum: 64-bit processor, 1 GB memory, 30 GB drive.  Recommended: Ryzen 5 2600, 16 GB DDR4, RTX 2060 6 GB.");
-		label(1, L"Image", 32, 132, 70, 22, font); hIso = ctl(1, L"EDIT", L"", ES_AUTOHSCROLL, 110, 130, 440, 26, ID_ISO); ctl(1, L"BUTTON", L"Browse\x2026", 0, 560, 129, 92, 28, ID_BROWSE);
+		label(1, L"Image", 32, 132, 70, 22, font); hIso = ctl(1, L"EDIT", L"", ES_AUTOHSCROLL, 110, 130, 340, 26, ID_ISO); ctl(1, L"BUTTON", L"Browse\x2026", 0, 460, 129, 92, 28, ID_BROWSE); ctl(1, L"BUTTON", L"Download", 0, 560, 129, 92, 28, ID_DOWNLOAD);
 		label(1, L"Drive", 32, 172, 70, 22, font); hDrive = ctl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 110, 170, 440, 240, ID_DRIVE); ctl(1, L"BUTTON", L"Refresh", 0, 560, 169, 92, 28, ID_REFRESH);
 		label(1, L"Everything on the selected drive will be erased. Type ERASE to confirm:", 32, 216, 600, 22, font); hConfirm = ctl(1, L"EDIT", L"", 0, 32, 242, 160, 26, ID_CONFIRM);
 		hBack = ctl(1, L"BUTTON", L"Back", 0, 452, 390, 92, 32, ID_BACK); hGo = ctl(1, L"BUTTON", L"Install", BS_DEFPUSHBUTTON | WS_DISABLED, 552, 390, 100, 32, ID_GO);
@@ -218,9 +268,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) { switch (m) {
 	case WM_CTLCOLORSTATIC: SetBkColor((HDC)w, RGB(18, 18, 20)); SetTextColor((HDC)w, (HWND)l == hNote ? RGB(255, 196, 120) : RGB(236, 236, 234)); return (LRESULT)bg;
 	case WM_COMMAND: switch (LOWORD(w)) {
 		case ID_INSTALL: mode_install = 1; show(1); break; case ID_USB: mode_install = 0; show(1); break; case ID_BACK: if (!busy) show(0); break;
-		case ID_BROWSE: browse(); break; case ID_REFRESH: refresh(); update(); break; case ID_DRIVE: case ID_CONFIRM: case ID_ISO: update(); break;
+		case ID_BROWSE: browse(); break; case ID_DOWNLOAD: download(); break; case ID_REFRESH: refresh(); update(); break; case ID_DRIVE: case ID_CONFIRM: case ID_ISO: update(); break;
 		case ID_GO: start(); break; case ID_RESTART: restart(); break; case ID_LATER: DestroyWindow(h); break; } return 0;
 	case WM_PROG: SendMessageW(hProg, PBM_SETPOS, w, 0); swprintf(statusText, 600, l == 2 ? L"Setting this PC to start Mercury Setup once\x2026" : l ? L"Checking what was written: %d%%" : L"Writing: %d%%", (int)(w / 10)); status(statusText); return 0;
+	case WM_DLPROG: SendMessageW(hProg, PBM_SETPOS, w, 0); swprintf(statusText, 600, L"Downloading Mercury: %d%% (%d MB)", (int)(w / 10), (int)l); status(statusText); return 0;
+	case WM_DLDONE: busy = 0; ShowWindow(hProg, SW_HIDE);
+		if (l) status((const wchar_t *)l); else { SetWindowTextW(hIso, dl_out); refresh(); status(L"Downloaded and checked against Mercury's published checksum."); }
+		update(); return 0;
 	case WM_DONE: busy = 0;
 		if (l) { show(1); swprintf(statusText, 600, L"%ls", (const wchar_t *)l); status(statusText); update(); return 0; }
 		SendMessageW(hProg, PBM_SETPOS, 1000, 0);
