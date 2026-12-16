@@ -2,7 +2,7 @@
 # Builds the Windows .exe and macOS .dmg launchers for Cinnabar, EarCandy and EyeCandy into $1.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; OUT="${1:?output dir}"; B=$(mktemp -d); mkdir -p "$OUT"
-BASE=https://cinnabr.github.io
+BASE=https://metalllworks.github.io/cinnabr.github.io
 while IFS='|' read -r name id path; do
   url="$BASE/$path"
   python3 -I -c "from PIL import Image; Image.open('$HERE/$id.png').save('$B/$id.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"

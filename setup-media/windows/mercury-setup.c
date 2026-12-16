@@ -117,7 +117,7 @@ static void find_iso(void) {
 }
 /* Download: GitHub takes files up to 2 GiB, so the image is published as .part1 and .part2 beside its .sha256.
  * Both parts go into one .iso next to this program (or in Downloads), hashed as they arrive; a mismatch deletes it. */
-#define IMG_PATH L"/MercProjects/Mercury/releases/download/v1.0-beta/mercury-1-trident-amd64.iso"
+#define IMG_PATH L"/metalllworks/Mercury/releases/download/v1.0-beta/mercury-1-trident-amd64.iso"
 static wchar_t dl_out[MAX_PATH];
 static HINTERNET dl_get(HINTERNET s, HINTERNET *conn, const wchar_t *path, ULONGLONG *len) {
 	*conn = WinHttpConnect(s, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0); if (!*conn) return NULL;
@@ -286,11 +286,32 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) { switch (m) {
 	case WM_CLOSE: if (busy && MessageBoxW(h, L"Writing is in progress. Stopping now leaves the drive unusable. Stop?", L"Mercury Setup", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return 0; DestroyWindow(h); return 0;
 	case WM_DESTROY: PostQuitMessage(0); return 0; }
 	return DefWindowProcW(h, m, w, l); }
+/* --dry-run FILE: lists the drives each mode would offer or refuse, and checks the image's checksum and both parts
+ * are published, without writing anything. Exit code 0 when the image is reachable and no drive Windows runs from is offered. */
+static int dry_run(const wchar_t *path) {
+	FILE *o = _wfopen(path, L"w, ccs=UTF-8"); if (!o) return 2; int bad = 0;
+	for (mode_install = 1; mode_install >= 0; mode_install--) {
+		refresh(); fwprintf(o, L"%ls drives:\n", mode_install ? L"Install" : L"USB");
+		for (int i = 0; i < ndrives; i++) { fwprintf(o, L"  %ls %ls\n", drives[i].refuse ? L"refused" : L"offered", drives[i].name); if (!drives[i].refuse && (windows_disks() >> drives[i].num & 1)) bad = 1; }
+		if (!ndrives) fwprintf(o, L"  none\n");
+	}
+	HINTERNET s = WinHttpOpen(L"Mercury-Setup", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0), c, r; ULONGLONG len; char want[65] = ""; DWORD n = 0; wchar_t u[300];
+	if (s && (r = dl_get(s, &c, IMG_PATH L".sha256", &len))) { WinHttpReadData(r, want, 64, &n); want[n < 64 ? n : 64] = 0; WinHttpCloseHandle(r); WinHttpCloseHandle(c); }
+	fwprintf(o, L"sha256: %hs\n", want); if (strlen(want) != 64) bad = 1;
+	for (int i = 1; i <= 2; i++) {
+		swprintf(u, 300, IMG_PATH L".part%d", i); len = 0;
+		if (s && (r = dl_get(s, &c, u, &len))) { WinHttpCloseHandle(r); WinHttpCloseHandle(c); }
+		fwprintf(o, L"part%d: %llu bytes\n", i, len); if (!len) bad = 1;
+	}
+	if (s) WinHttpCloseHandle(s);
+	fwprintf(o, bad ? L"DRY RUN FAILED\n" : L"DRY RUN OK\n"); fclose(o); return bad;
+}
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE p, PWSTR c, int show_) {
 	INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES}; InitCommonControlsEx(&ic); bg = CreateSolidBrush(RGB(18, 18, 20));
 	MEMORYSTATUSEX ms = {sizeof ms}; if (GlobalMemoryStatusEx(&ms)) ram_mb = (unsigned)(ms.ullTotalPhys >> 20);
 	FIRMWARE_TYPE ft = FirmwareTypeUnknown; GetFirmwareType(&ft); uefi = ft == FirmwareTypeUefi;
 	if (uefi && privilege(SE_SYSTEM_ENVIRONMENT_NAME)) { BYTE sb = 0; if (GetFirmwareEnvironmentVariableW(L"SecureBoot", GV, &sb, 1) == 1) secureboot = sb == 1; find_winboot(); }
+	if (!wcsncmp(c, L"--dry-run ", 10)) return dry_run(c + 10);
 	WNDCLASSW wc = {0}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW); wc.hbrBackground = bg; wc.lpszClassName = L"MercurySetup"; wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1)); RegisterClassW(&wc);
 	RECT r = {0, 0, 684, 446}; AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
 	HWND h = CreateWindowW(L"MercurySetup", L"Mercury Setup", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL); ShowWindow(h, show_);

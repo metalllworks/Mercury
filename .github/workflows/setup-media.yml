@@ -1,0 +1,80 @@
+name: Mercury Setup
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["setup-media/**", ".github/workflows/setup-media.yml"]
+permissions:
+  contents: read
+jobs:
+  windows-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 python3-pil
+      - name: Build
+        run: |
+          set -euo pipefail
+          B=$(mktemp -d); W=setup-media/windows
+          python3 -c "from PIL import Image; Image.open('assets/generated/mercury-256.png').save('$B/mercury.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          printf '1 ICON "%s"\n1 24 "%s"\n' "$B/mercury.ico" "$PWD/$W/mercury-setup.manifest" > "$B/res.rc"
+          x86_64-w64-mingw32-windres "$B/res.rc" -O coff -o "$B/res.o"
+          mkdir -p out
+          x86_64-w64-mingw32-gcc -O2 -municode -mwindows -static -Wall -Wno-format -o out/MercurySetup-Windows.exe "$W/mercury-setup.c" "$B/res.o" -I"$W" -lcomctl32 -lcomdlg32 -lgdi32 -lole32 -lvirtdisk -lwinhttp -lbcrypt
+          x86_64-w64-mingw32-strip out/MercurySetup-Windows.exe; ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: out/MercurySetup-Windows.exe }
+
+  windows-test:
+    needs: windows-build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: windows }
+      - name: Dry run (lists drives, checks the image is published, writes nothing)
+        shell: pwsh
+        run: |
+          $p = Start-Process .\MercurySetup-Windows.exe -ArgumentList "--dry-run", "$PWD\dry-run.txt" -PassThru -Wait
+          Get-Content dry-run.txt
+          if ($p.ExitCode -ne 0) { throw "dry run exit code $($p.ExitCode)" }
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -euo pipefail
+          S=$(mktemp -d)/stage; mkdir -p "$S" out
+          cp -R "setup-media/macos/Mercury Setup.app" "$S/"; A="$S/Mercury Setup.app/Contents"
+          mkdir -p "$A/Resources"; chmod 755 "$A/MacOS/mercury-setup"
+          sips -s format icns assets/generated/mercury-256.png --out "$A/Resources/mercury.icns" >/dev/null
+          cp setup-media/README.txt "$S/"; ln -s /Applications "$S/Applications"
+          hdiutil create -quiet -volname "Mercury Setup" -srcfolder "$S" -fs HFS+ -format UDZO out/MercurySetup-macOS.dmg; ls -la out
+      - name: Dry run from the mounted .dmg (lists drives, checks the image is published, writes nothing)
+        run: |
+          set -euo pipefail
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/msetup out/MercurySetup-macOS.dmg
+          test -x "/tmp/msetup/Mercury Setup.app/Contents/MacOS/mercury-setup"
+          "/tmp/msetup/Mercury Setup.app/Contents/MacOS/mercury-setup" --dry-run
+          hdiutil detach -quiet /tmp/msetup
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: out/MercurySetup-macOS.dmg }
+
+  flatpak:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -qq --no-install-recommends flatpak flatpak-builder
+      - name: Build
+        run: |
+          set -euo pipefail
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.gnome.Platform//48 org.gnome.Sdk//48
+          cd setup-media
+          flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=../repo ../fb io.github.metalworks.MercuryMediaCreator.yml
+          cd .. && mkdir -p out
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo out/MercurySetup-Linux.flatpak io.github.metalworks.MercuryMediaCreator
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: flatpak, path: out/MercurySetup-Linux.flatpak }
