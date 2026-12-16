@@ -63,6 +63,9 @@ class Disks:
                 bb = i2.get(IFACE + "Block"); fs = i2.get(IFACE + "Filesystem")
                 if bb and fs and bb.get("Drive") == b["Drive"]: mounts += [(p2, bytes(m).rstrip(b"\0").decode()) for m in fs.get("MountPoints", [])]
             refuse = None
+            try: swaps = [l.split()[0] for l in open("/proc/swaps").read().splitlines()[1:]]
+            except OSError: swaps = []
+            if any(re.fullmatch(re.escape(dev) + r"p?\d*", x) for x in swaps): refuse = "The running system uses it for swap."
             for _, m in mounts:
                 if m in SYSTEM_MOUNTS or m.startswith("/run/live"): refuse = f"It holds {m}, which the running system is using."
             if not usb_only and b["Size"] < 20_000_000_000: refuse = refuse or "It's smaller than the 20 GB Mercury needs."
@@ -72,7 +75,7 @@ class Disks:
         for p, m in drive["mounts"]:
             self.bus.call_sync(BUS, p, IFACE + "Filesystem", "Unmount", GLib.Variant("(a{sv})", ({},)), None, Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, 60000, None)
     def open_write(self, drive):
-        msg = self.bus.call_with_unix_fd_list_sync(BUS, drive["path"], IFACE + "Block", "OpenDevice", GLib.Variant("(sa{sv})", ("rw", {"flags": GLib.Variant("i", os.O_SYNC | os.O_EXCL)})), None, Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, None, 120000, None)
+        msg = self.bus.call_with_unix_fd_list_sync(BUS, drive["path"], IFACE + "Block", "OpenDevice", GLib.Variant("(sa{sv})", ("rw", {"flags": GLib.Variant("i", os.O_SYNC | os.O_EXCL)})), None, Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, 120000, None, None)
         r, fds = msg; return fds.get(r.unpack()[0])
 def find_iso():
     """The ISO this was opened from: a mounted image, a file named on the command line, or one in Downloads."""
@@ -186,6 +189,8 @@ class App(Gtk.Window):
     def page_confirm(self):
         d = self.drive; iso = self.iso.get_filename()
         if not iso: return
+        real = os.path.realpath(iso)
+        if any(real.startswith(m.rstrip("/") + "/") for _, m in d["mounts"]): return self.error("The Mercury image is stored on that drive, so it can't be written there. Choose another drive, or move the image first.")
         if os.path.getsize(iso) > d["size"]: return self.error(f"That drive is too small: the image needs {human(os.path.getsize(iso))}.")
         v = self.page("confirm", "Erase this drive?", f"Everything on {d['name']} ({human(d['size'])}, {d['dev']}) will be permanently erased." + (f" It's mounted at {', '.join(m for _, m in d['mounts'])}." if d["mounts"] else "") + "\nType ERASE to confirm.")
         e = Gtk.Entry(); e.set_placeholder_text("ERASE"); v.pack_start(e, False, False, 0)
