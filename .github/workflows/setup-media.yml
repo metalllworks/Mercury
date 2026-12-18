@@ -39,7 +39,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "dry run exit code $($p.ExitCode)" }
 
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Build
